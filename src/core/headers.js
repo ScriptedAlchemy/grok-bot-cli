@@ -23,8 +23,14 @@ export function headersFromEnsureSandbox(body) {
   if (!body || typeof body !== "object") return {};
   const mapped = normalizeHeaderMap(body.gatewayHeaders || body.gateway_headers);
   if (Object.keys(mapped).length) return mapped;
-  const token = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
-  return token ? { "x-anyrun-network-token": String(token) } : {};
+  const networkToken = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
+  if (networkToken) return { "x-anyrun-network-token": String(networkToken) };
+  const portToken =
+    body.gatewayPortToken ||
+    body.gateway_port_token ||
+    body.anyrunPortToken ||
+    body.anyrun_port_token;
+  return portToken ? { "x-anyrun-port-token": String(portToken) } : {};
 }
 
 export function headersFromEnv() {

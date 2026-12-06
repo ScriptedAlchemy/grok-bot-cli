@@ -169,9 +169,9 @@ export function redactSecrets(text) {
   );
   s = s.replace(/Bearer\s+[A-Za-z0-9._+\/=-]+/gi, "Bearer <redacted>");
   s = s.replace(
-    /(["']?(?:authorization|gatewayToken|gateway_token|access_token|accessToken|refresh_token|refreshToken|token|x-anyrun-network-token|cookie|set-cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi,
+    /(["']?(?:authorization|gatewayToken|gateway_token|gatewayPortToken|gateway_port_token|access_token|accessToken|refresh_token|refreshToken|token|x-anyrun-network-token|x-anyrun-port-token|cookie|set-cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi,
     "$1<redacted>",
   );
-  s = s.replace(/(x-anyrun-network-token\s*[=:]\s*)(\S+)/gi, "$1<redacted>");
+  s = s.replace(/(x-anyrun-(?:network|port)-token\s*[=:]\s*)(\S+)/gi, "$1<redacted>");
   return s;
 }
