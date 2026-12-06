@@ -122,15 +122,19 @@ test("test mode allows only loopback, for gateway and backend, and ignores escap
 
 test("redacts bearer, basic, cookie, and token-like fields", () => {
   const out = redactSecrets(
-    'EnsureSandBox failed: 401 {"gatewayToken":"supersecret","x-anyrun-network-token":"route"} ' +
+    'EnsureSandBox failed: 401 {"gatewayToken":"supersecret","gatewayPortToken":"portsecret","x-anyrun-network-token":"route","x-anyrun-port-token":"portroute"} ' +
       "Bearer abc.def-ghi+= authorization: Basic YWJjMTIz Cookie: sid=keepsecret Set-Cookie: a=b",
   );
   assert.match(out, /Bearer <redacted>/);
   assert.match(out, /gatewayToken":"<redacted>/);
+  assert.match(out, /gatewayPortToken":"<redacted>/);
+  assert.match(out, /x-anyrun-port-token":"<redacted>/);
   assert.match(out, /authorization: <redacted>/i);
   assert.match(out, /Cookie: <redacted>/i);
   assert.match(out, /Set-Cookie: <redacted>/i);
   assert.doesNotMatch(out, /supersecret/);
+  assert.doesNotMatch(out, /portsecret/);
+  assert.doesNotMatch(out, /portroute/);
   assert.doesNotMatch(out, /abc\.def-ghi/);
   assert.doesNotMatch(out, /YWJjMTIz/);
   assert.doesNotMatch(out, /keepsecret/);

@@ -194,3 +194,132 @@ test("getTranscriptTail clamps the limit to 1-200 like the CLI and tool", async 
   await getTranscriptTail(session, "General", -3);
   assert.equal(seen[1].limit, 1);
 });
+
+const temporalRoster = { agents: [{ id: "bot-1", name: "General", harness: "temporal" }] };
+
+function withCursorAccessToken(t, token = "cursor-access") {
+  const previous = process.env.CURSOR_ACCESS_TOKEN;
+  const previousBase = process.env.CURSOR_API_BASE_URL;
+  process.env.CURSOR_ACCESS_TOKEN = token;
+  // Test mode only allows loopback backends; point EnsureSandBox/SendGrokBotUserMessage there.
+  process.env.CURSOR_API_BASE_URL = "http://127.0.0.1:1340";
+  t.after(() => {
+    if (previous === undefined) delete process.env.CURSOR_ACCESS_TOKEN;
+    else process.env.CURSOR_ACCESS_TOKEN = previous;
+    if (previousBase === undefined) delete process.env.CURSOR_API_BASE_URL;
+    else process.env.CURSOR_API_BASE_URL = previousBase;
+  });
+}
+
+test("temporal harness bots send via SendGrokBotUserMessage, not box sendPrompt", async (t) => {
+  withCursorAccessToken(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push({ path, body: init?.body ? JSON.parse(init.body) : null });
+    if (path.endsWith("/api/listAgents")) return new Response(JSON.stringify(temporalRoster), { status: 200 });
+    if (path.endsWith("/SendGrokBotUserMessage")) {
+      return new Response(JSON.stringify({
+        dispatched: true,
+        delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
+        mode: "GROK_BOT_TEMPORAL_HARNESS_MODE_LIVE",
+      }), { status: 200 });
+    }
+    if (path.endsWith("/api/getAgentTranscriptTail")) {
+      return new Response(JSON.stringify({ entries: [{ id: "t9u", clientNonce: calls.at(-2).body.messageId }] }), { status: 200 });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+  const out = await sendPrompt(session, "General", "hi from temporal");
+  assert.equal(out.delivery, "accepted");
+  assert.equal(out.messageId, "t9u");
+  assert.deepEqual(calls.map((c) => c.path), [
+    "/api/listAgents",
+    "/aiserver.v1.GrokBotService/SendGrokBotUserMessage",
+    "/api/getAgentTranscriptTail",
+  ]);
+  assert.equal(calls[1].body.text, "hi from temporal");
+  assert.equal(calls[1].body.agentId, "bot-1");
+  assert.equal(typeof calls[1].body.messageId, "string");
+});
+
+test("server-hosted 409 from box sendPrompt falls back to SendGrokBotUserMessage once", async (t) => {
+  withCursorAccessToken(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push({ path, body: init?.body ? JSON.parse(init.body) : null });
+    if (path.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (path.endsWith("/api/sendPrompt")) {
+      return new Response(JSON.stringify({ message: "This Bot runs on the server, and this version of the app can't message it. Update the app and try again." }), { status: 409 });
+    }
+    if (path.endsWith("/SendGrokBotUserMessage")) {
+      return new Response(JSON.stringify({
+        dispatched: true,
+        delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
+      }), { status: 200 });
+    }
+    if (path.endsWith("/api/getAgentTranscriptTail")) return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    return new Response("unexpected", { status: 500 });
+  });
+  const out = await sendPrompt(session, "General", "recover");
+  assert.equal(out.delivery, "accepted");
+  assert.ok(out.messageId);
+  assert.deepEqual(calls.map((c) => c.path), [
+    "/api/listAgents",
+    "/api/sendPrompt",
+    "/aiserver.v1.GrokBotService/SendGrokBotUserMessage",
+    "/api/getAgentTranscriptTail",
+  ]);
+});
+
+test("non-server 409 from box sendPrompt does not fall back to a second delivery", async (t) => {
+  withCursorAccessToken(t);
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const path = new URL(url).pathname;
+    calls.push(path);
+    if (path.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (path.endsWith("/api/sendPrompt")) {
+      return new Response(JSON.stringify({ message: "Bot is busy" }), { status: 409 });
+    }
+    return new Response("unexpected", { status: 500 });
+  });
+  await assert.rejects(sendPrompt(session, "General", "busy"), (e) => {
+    assert.equal(e.delivery, "rejected");
+    assert.equal(e.targetId, "bot-1");
+    assert.match(e.message, /Bot is busy/);
+    return true;
+  });
+  assert.deepEqual(calls, ["/api/listAgents", "/api/sendPrompt"]);
+});
+
+test("temporal harness with only GROK_BOT_GATEWAY_* override rejects without guessing CURSOR_ACCESS_TOKEN", async (t) => {
+  const previousUrl = process.env.GROK_BOT_GATEWAY_URL;
+  const previousToken = process.env.GROK_BOT_GATEWAY_TOKEN;
+  const previousAccess = process.env.CURSOR_ACCESS_TOKEN;
+  process.env.GROK_BOT_GATEWAY_URL = "http://127.0.0.1:1340";
+  process.env.GROK_BOT_GATEWAY_TOKEN = "override-token";
+  process.env.CURSOR_ACCESS_TOKEN = "unrelated-account-token";
+  t.after(() => {
+    if (previousUrl === undefined) delete process.env.GROK_BOT_GATEWAY_URL;
+    else process.env.GROK_BOT_GATEWAY_URL = previousUrl;
+    if (previousToken === undefined) delete process.env.GROK_BOT_GATEWAY_TOKEN;
+    else process.env.GROK_BOT_GATEWAY_TOKEN = previousToken;
+    if (previousAccess === undefined) delete process.env.CURSOR_ACCESS_TOKEN;
+    else process.env.CURSOR_ACCESS_TOKEN = previousAccess;
+  });
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url) => {
+    calls.push(new URL(url).pathname);
+    if (String(url).endsWith("/api/listAgents")) return new Response(JSON.stringify(temporalRoster), { status: 200 });
+    throw new Error("unexpected request " + url);
+  });
+  await assert.rejects(sendPrompt(session, "General", "no bound creds"), (e) => {
+    assert.equal(e.delivery, "rejected");
+    assert.equal(e.targetId, "bot-1");
+    assert.match(e.message, /GROK_BOT_GATEWAY_URL\/TOKEN alone is not enough|without Cursor account credentials/);
+    return true;
+  });
+  assert.deepEqual(calls, ["/api/listAgents"]);
+});
