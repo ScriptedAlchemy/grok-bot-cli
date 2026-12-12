@@ -194,3 +194,167 @@ test("getTranscriptTail clamps the limit to 1-200 like the CLI and tool", async 
   await getTranscriptTail(session, "General", -3);
   assert.equal(seen[1].limit, 1);
 });
+
+test("sendPrompt polls transcript with bounded retries on { accepted: true } without resending sendPrompt", async (t) => {
+  let sendCalls = 0;
+  let tailCalls = 0;
+  let nonce;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      sendCalls += 1;
+      nonce = JSON.parse(init.body).clientNonce;
+      return new Response(JSON.stringify({ accepted: true }), { status: 200 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      const entries = tailCalls < 2
+        ? [{ id: "old", role: "user", clientNonce: "other" }]
+        : [{ id: "old", role: "user", clientNonce: "other" }, { id: "t-delayed", role: "user", metadata: { clientNonce: nonce } }];
+      return new Response(JSON.stringify({ entries }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  const out = await sendPrompt(session, "General", "hi", { verifyDelaysMs: [1, 1] });
+  assert.equal(sendCalls, 1, "sendPrompt must never be retried");
+  assert.equal(tailCalls, 2);
+  assert.equal(out.delivery, "accepted");
+  assert.equal(out.messageId, "t-delayed");
+  assert.deepEqual(out.verification, {
+    status: "delivered",
+    checked: true,
+    method: "clientNonce",
+    messageId: "t-delayed",
+    attempts: 2,
+  });
+});
+
+test("sendPrompt with verify:true confirms an unconfirmed 200 or recovers from a 502 if clientNonce landed, never resending", async (t) => {
+  let sendCalls = 0;
+  let nonce;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      sendCalls += 1;
+      nonce = JSON.parse(init.body).clientNonce;
+      return new Response(JSON.stringify({ message: "Bad Gateway" }), { status: 502 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      return new Response(JSON.stringify({ entries: [{ id: "m-recovered", clientNonce: nonce }] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  const recovered = await sendPrompt(session, "General", "hi", { verify: true, verifyDelaysMs: [1] });
+  assert.equal(sendCalls, 1, "sendPrompt must never be retried");
+  assert.equal(recovered.delivery, "accepted");
+  assert.equal(recovered.messageId, "m-recovered");
+  assert.deepEqual(recovered.verification, {
+    status: "delivered",
+    checked: true,
+    method: "clientNonce",
+    messageId: "m-recovered",
+    attempts: 1,
+    recoveredFromError: true,
+  });
+});
+
+test("sendPrompt with verify:true preserves unknown failure and verification metadata when 502 message never landed", async (t) => {
+  let sendCalls = 0;
+  let tailCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      sendCalls += 1;
+      return new Response(JSON.stringify({ message: "Bad Gateway" }), { status: 502 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [{ id: "unrelated", clientNonce: "other" }] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await assert.rejects(
+    sendPrompt(session, "General", "hi", { verify: true, verifyDelaysMs: [1] }),
+    (error) => {
+      assert.equal(error.delivery, "unknown");
+      assert.equal(error.status, 502);
+      assert.equal(error.reason, "gateway-unavailable");
+      assert.deepEqual(error.verification, {
+        status: "unknown",
+        checked: true,
+        attempts: 2,
+        reason: "nonce-not-found",
+      });
+      return true;
+    },
+  );
+  assert.equal(sendCalls, 1, "sendPrompt must never be retried");
+  assert.equal(tailCalls, 2);
+});
+
+test("sendPrompt with verify:true does not poll transcript when gateway explicitly rejects with 400", async (t) => {
+  let tailCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) return new Response(JSON.stringify({ message: "bad request" }), { status: 400 });
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await assert.rejects(
+    sendPrompt(session, "General", "hi", { verify: true, verifyDelaysMs: [1] }),
+    (error) => {
+      assert.equal(error.delivery, "rejected");
+      assert.equal(error.status, 400);
+      assert.equal(error.verification, undefined);
+      return true;
+    },
+  );
+  assert.equal(tailCalls, 0);
+});
+
+test("sendPrompt classifies HTTP 409 server-bot rejection as rejected without resending or polling transcript", async (t) => {
+  let sendCalls = 0;
+  let tailCalls = 0;
+  const serverBotMessage = "This Bot runs on the server, and this version of the app can't message it. Update the app and try again.";
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      sendCalls += 1;
+      return new Response(JSON.stringify({ message: serverBotMessage }), { status: 409 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await assert.rejects(
+    sendPrompt(session, "General", "hi", { verify: true, verifyDelaysMs: [1] }),
+    (error) => {
+      assert.equal(error.name, "GatewayError");
+      assert.equal(error.delivery, "rejected");
+      assert.equal(error.status, 409);
+      assert.equal(error.reason, "server-bot-unsupported");
+      assert.equal(error.targetId, "bot-1");
+      assert.equal(error.verification, undefined);
+      assert.match(error.hint, /runs on the server.*not delivered.*Update the Grok Bot desktop app/i);
+      assert.match(error.message, /sendPrompt failed: 409/);
+      return true;
+    },
+  );
+  assert.equal(sendCalls, 1, "409 server-bot rejection must never resend");
+  assert.equal(tailCalls, 0, "409 rejection is definitive and must not poll transcript");
+});

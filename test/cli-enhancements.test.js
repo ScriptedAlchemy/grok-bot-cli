@@ -1,0 +1,160 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import test from "node:test";
+import { promisify } from "node:util";
+
+const exec = promisify(execFile);
+const CLI = fileURLToPath(new URL("../dist/bin/gbot.mjs", import.meta.url));
+const bot = { id: "bot-1", name: "Researcher", title: "Lab" };
+const group = { id: "grp-1", name: "Launch", isGroup: true, memberIds: ["bot-1"] };
+
+async function createCliFixture(t, handler) {
+  const home = mkdtempSync(join(tmpdir(), "gbot-cli-enhancements-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    calls.push({ url: req.url, body });
+    const [status, payload, headers = {}] = handler(req.url, body, calls);
+    res.writeHead(status, { "content-type": "application/json", ...headers });
+    res.end(JSON.stringify(payload));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const baseEnv = { ...process.env, HOME: home, USERPROFILE: home };
+  for (const key of Object.keys(baseEnv)) {
+    if (/^(GROK_BOT_|CURSOR_|SAND_)/.test(key)) delete baseEnv[key];
+  }
+  const env = {
+    ...baseEnv,
+    GROK_BOT_TEST: "1",
+    GROK_BOT_ALLOW_LOCAL_GATEWAY: "1",
+    GROK_BOT_GATEWAY_URL: `http://127.0.0.1:${server.address().port}`,
+    GROK_BOT_GATEWAY_TOKEN: "fixture-token",
+  };
+  const run = (args, extraEnv = {}) =>
+    exec(process.execPath, [CLI, ...args], { env: { ...env, ...extraEnv } });
+  return { calls, run, home, baseEnv };
+}
+
+test("thread --json exposes consistent cursor, entryCount, and gapReset on initial and rooted reads", async (t) => {
+  const entries = [
+    { id: "e1", role: "user", content: "hello" },
+    { id: "e2", kind: "send-message", message: { type: "text", content: "world" } },
+  ];
+  const f = await createCliFixture(t, (url) => {
+    if (url === "/api/listAgents") return [200, { agents: [bot, group] }];
+    if (url === "/api/getAgentTranscriptTail") return [200, { entries }];
+    if (url === "/api/getAgentThread") return [200, { entries }];
+    return [404, { error: "unexpected" }];
+  });
+
+  const initial = JSON.parse((await f.run(["thread", "Researcher", "--json"])).stdout);
+  assert.equal(initial.cursor, "e2");
+  assert.equal(initial.entryCount, 2);
+  assert.equal(initial.gapReset, false);
+  assert.deepEqual(initial.transcript.entries, entries);
+
+  const delta = JSON.parse((await f.run(["thread", "Researcher", "--after", initial.cursor, "--json"])).stdout);
+  assert.equal(delta.cursor, "e2");
+  assert.equal(delta.entryCount, 0);
+  assert.equal(delta.gapReset, false);
+  assert.deepEqual(delta.transcript.entries, []);
+
+  const rooted = JSON.parse((await f.run(["thread", "Researcher", "--root", "e1", "--json"])).stdout);
+  assert.equal(rooted.cursor, "e2");
+  assert.equal(rooted.entryCount, 2);
+  assert.deepEqual(rooted.thread.entries, entries);
+});
+
+test("send --verify confirms delivery in thread after an unconfirmed 200 or 502 without resending", async (t) => {
+  let lastNonce;
+  const f = await createCliFixture(t, (url, body) => {
+    if (url === "/api/listAgents") return [200, { agents: [bot] }];
+    if (url === "/api/sendPrompt") {
+      lastNonce = body.clientNonce;
+      return [200, { ok: true }];
+    }
+    if (url === "/api/getAgentTranscriptTail") {
+      return [200, { entries: [{ id: "confirmed-9", role: "user", clientNonce: lastNonce }] }];
+    }
+    return [404, { error: "unexpected" }];
+  });
+
+  const res = await f.run(["send", "Researcher", "hello", "--verify", "--json"]);
+  const payload = JSON.parse(res.stdout);
+  assert.equal(payload.exitCode, 0);
+  assert.equal(payload.delivery, "accepted");
+  assert.equal(payload.messageId, "confirmed-9");
+  assert.deepEqual(payload.verification, {
+    status: "delivered",
+    checked: true,
+    method: "clientNonce",
+    messageId: "confirmed-9",
+    attempts: 1,
+  });
+  assert.equal(f.calls.filter((c) => c.url === "/api/sendPrompt").length, 1);
+
+  const textRes = await f.run(["send", "Researcher", "hello again", "--verify"]);
+  assert.match(textRes.stdout, /message confirmed-9 \(verified in thread\)/);
+});
+
+test("send --json reports classified gateway errors (404, 401, 409 server-bot) with reason, status, and actionable hint", async (t) => {
+  const f404 = await createCliFixture(t, () => [404, { message: "route gone" }]);
+  const err404 = await f404.run(["send", "Researcher", "ping", "--json"]).catch((e) => e);
+  assert.equal(err404.code, 1);
+  const doc404 = JSON.parse(err404.stdout);
+  assert.equal(doc404.exitCode, 1);
+  assert.equal(doc404.delivery, "rejected");
+  assert.equal(doc404.status, 404);
+  assert.equal(doc404.reason, "gateway-not-found");
+  assert.match(doc404.hint, /stale cached gateway route|box slept/i);
+
+  const f401 = await createCliFixture(t, () => [401, { message: "invalid token" }]);
+  const err401 = await f401.run(["send", "Researcher", "ping", "--json"]).catch((e) => e);
+  assert.equal(err401.code, 1);
+  const doc401 = JSON.parse(err401.stdout);
+  assert.equal(doc401.exitCode, 1);
+  assert.equal(doc401.status, 401);
+  assert.equal(doc401.reason, "auth-failed");
+  assert.match(doc401.hint, /credentials were rejected|gbot doctor/i);
+
+  const f409 = await createCliFixture(t, (url) => {
+    if (url === "/api/listAgents") return [200, { agents: [bot] }];
+    if (url === "/api/sendPrompt") {
+      return [409, { message: "This Bot runs on the server, and this version of the app can't message it. Update the app and try again." }];
+    }
+    return [404, { error: "unexpected" }];
+  });
+  const err409 = await f409.run(["send", "Researcher", "ping", "--verify", "--json"]).catch((e) => e);
+  assert.equal(err409.code, 1);
+  const doc409 = JSON.parse(err409.stdout);
+  assert.equal(doc409.exitCode, 1);
+  assert.equal(doc409.delivery, "rejected");
+  assert.equal(doc409.status, 409);
+  assert.equal(doc409.reason, "server-bot-unsupported");
+  assert.match(doc409.hint, /runs on the server.*not delivered.*Update the Grok Bot desktop app/i);
+  assert.equal(f409.calls.filter((c) => c.url === "/api/sendPrompt").length, 1);
+  assert.equal(f409.calls.filter((c) => c.url === "/api/getAgentTranscriptTail").length, 0);
+});
+
+test("send prints explicit delivery unknown warning in human output when receipt is unconfirmed", async (t) => {
+  const f = await createCliFixture(t, (url) => {
+    if (url === "/api/listAgents") return [200, { agents: [bot] }];
+    if (url === "/api/sendPrompt") return [200, { ok: true }];
+    return [404, { error: "unexpected" }];
+  });
+
+  const res = await f.run(["send", "Researcher", "ping"]);
+  assert.match(res.stdout, /^Sent to bot Researcher \(bot-1\); delivery unknown \(check the thread before resending\);/);
+});

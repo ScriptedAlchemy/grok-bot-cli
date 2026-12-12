@@ -4,7 +4,7 @@ import { z } from 'zod';
 
 import { formatTranscript } from '../core/format.js';
 import { saveHistory } from '../core/history.js';
-import { transcriptDelta } from '../core/transcript.js';
+import { transcriptDelta, transcriptEntries } from '../core/transcript.js';
 import {
   backendFlagsSchema,
   openBackendFromInput,
@@ -51,6 +51,13 @@ export default async function thread({ input }: CliRouteProps<typeof inputSchema
   const backend = await openBackendFromInput(input);
   if (input.root !== undefined) {
     const rooted = await backend.thread(input.target, input.root);
+    const entries = transcriptEntries(rooted.thread);
+    const delta = transcriptDelta(rooted.thread, { limit: Math.max(entries.length, 1) });
+    const value = {
+      ...rooted,
+      cursor: delta.cursor,
+      entryCount: entries.length,
+    };
     saveHistory(rooted, {
       dir: input.historyDir,
       disabled: input.noHistory,
@@ -58,7 +65,7 @@ export default async function thread({ input }: CliRouteProps<typeof inputSchema
       rootId: input.root,
     });
     return (
-      <Agent.Result value={rooted}>
+      <Agent.Result value={value}>
         <Agent.Text>{formatTranscript(rooted, { full: input.full })}</Agent.Text>
       </Agent.Result>
     );
@@ -85,13 +92,20 @@ export default async function thread({ input }: CliRouteProps<typeof inputSchema
       </Agent.Result>
     );
   }
+  const delta = transcriptDelta(out.transcript, { limit: input.limit });
+  const value = {
+    ...out,
+    cursor: delta.cursor,
+    entryCount: delta.entryCount,
+    gapReset: delta.gapReset,
+  };
   saveHistory(out, {
     dir: input.historyDir,
     disabled: input.noHistory,
     event: 'thread',
   });
   return (
-    <Agent.Result value={out}>
+    <Agent.Result value={value}>
       <Agent.Text>{formatTranscript(out, { full: input.full })}</Agent.Text>
     </Agent.Result>
   );

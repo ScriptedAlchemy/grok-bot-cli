@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import test from "node:test";
 
 import { grokBotGatewayDescriptorPath } from "../src/core/app-session.js";
-import { connectGateway, hasGatewayAuth } from "../src/core/gateway.js";
+import { connectGateway, hasGatewayAuth, listAgents } from "../src/core/gateway.js";
 
 async function withEnv(values, fn) {
   const prev = {};
@@ -134,6 +134,9 @@ test("unusable app session without access token surfaces the session error", asy
         connectGateway(),
         (error) => {
           assert.equal(error.name, "GatewayError");
+          assert.equal(error.code, "EMPTY_ENTRIES");
+          assert.equal(error.reason, "descriptor-unusable");
+          assert.match(error.hint, /box sleeps|gateway-descriptor\.json/i);
           assert.match(error.message, /no saved gateway entries/i);
           return true;
         },
@@ -180,4 +183,102 @@ test("missing descriptor connects through active desktop credentials", async t =
     assert.equal(session.gatewayToken, "fresh-route");
     assert.equal(calls, 1);
   });
+});
+
+test("connectGateway classifies missing descriptor/auth with actionable hint", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gbot-no-auth-"));
+  await withEnv({
+    GROK_BOT_TEST: "1",
+    HOME: home,
+    USERPROFILE: home,
+    XDG_CONFIG_HOME: join(home, ".config"),
+    APPDATA: join(home, "AppData/Roaming"),
+    CURSOR_ACCESS_TOKEN: null,
+    GROK_BOT_GATEWAY_URL: null,
+    GROK_BOT_GATEWAY_TOKEN: null,
+  }, async () => {
+    await assert.rejects(connectGateway(), (error) => {
+      assert.equal(error.name, "GatewayError");
+      assert.equal(error.code, "MISSING_DESCRIPTOR");
+      assert.equal(error.reason, "descriptor-missing");
+      assert.match(error.hint, /gbot doctor/i);
+      return true;
+    });
+  });
+});
+
+test("connectGateway classifies unsupported descriptor version with upgrade hint", async (t) => {
+  if (!["darwin", "linux", "win32"].includes(process.platform)) {
+    t.skip("app session platforms only");
+    return;
+  }
+  const home = mkdtempSync(join(tmpdir(), "gbot-v5-connect-"));
+  const env = process.platform === "linux"
+    ? { XDG_CONFIG_HOME: join(home, ".config") }
+    : process.platform === "win32"
+      ? { APPDATA: join(home, "AppData/Roaming") }
+      : {};
+  const descriptorPath = grokBotGatewayDescriptorPath(home, process.platform, { ...process.env, ...env, HOME: home });
+  mkdirSync(dirname(descriptorPath), { recursive: true });
+  writeFileSync(descriptorPath, JSON.stringify({ version: 5, entries: {} }));
+  await withEnv({
+    GROK_BOT_TEST: "1",
+    HOME: home,
+    USERPROFILE: home,
+    CURSOR_ACCESS_TOKEN: null,
+    GROK_BOT_GATEWAY_URL: null,
+    GROK_BOT_GATEWAY_TOKEN: null,
+    ...env,
+  }, async () => {
+    await assert.rejects(connectGateway(), (error) => {
+      assert.equal(error.name, "GatewayError");
+      assert.equal(error.code, "UNSUPPORTED_VERSION");
+      assert.equal(error.reason, "descriptor-unsupported-version");
+      assert.match(error.hint, /Upgrade grok-bot-cli/i);
+      return true;
+    });
+  });
+});
+
+test("gatewayCall classifies HTTP 404, 401/403, 417 pod_hibernated, and 500 with actionable hints", async (t) => {
+  const session = { gatewayUrl: "http://127.0.0.1:1340", gatewayToken: "test-token" };
+  const cases = [
+    { status: 404, headers: {}, body: { message: "Not Found" }, reason: "gateway-not-found", hintRe: /stale cached gateway route|box slept/i },
+    { status: 401, headers: {}, body: { message: "Unauthorized" }, reason: "auth-failed", hintRe: /credentials were rejected|gbot doctor/i },
+    { status: 403, headers: {}, body: { message: "Forbidden" }, reason: "auth-failed", hintRe: /credentials were rejected|gbot doctor/i },
+    {
+      status: 409,
+      headers: {},
+      body: { message: "This Bot runs on the server, and this version of the app can't message it. Update the app and try again." },
+      reason: "server-bot-unsupported",
+      hintRe: /runs on the server.*Update the Grok Bot desktop app/i,
+    },
+    {
+      status: 409,
+      headers: {},
+      body: { message: "duplicate conflict" },
+      reason: "gateway-conflict",
+      hintRe: /HTTP 409 Conflict/i,
+    },
+    {
+      status: 417,
+      headers: { "x-anyrun-error-source": "anyrun-proxy", "x-anyrun-failure-reason": "pod_hibernated" },
+      body: { message: "hibernated" },
+      reason: "gateway-hibernated",
+      hintRe: /hibernated.*wake the box/i,
+    },
+    { status: 503, headers: {}, body: { message: "Unavailable" }, reason: "gateway-unavailable", hintRe: /server error|gbot doctor/i },
+  ];
+  for (const c of cases) {
+    t.mock.method(globalThis, "fetch", async () => new Response(JSON.stringify(c.body), { status: c.status, headers: c.headers }));
+    await assert.rejects(listAgents(session), (error) => {
+      assert.equal(error.name, "GatewayError");
+      assert.equal(error.status, c.status);
+      assert.equal(error.method, "listAgents");
+      assert.equal(error.reason, c.reason);
+      assert.match(error.hint, c.hintRe);
+      assert.match(error.message, new RegExp(`listAgents failed: ${c.status}`));
+      return true;
+    });
+  }
 });

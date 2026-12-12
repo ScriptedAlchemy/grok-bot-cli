@@ -1,17 +1,93 @@
 import { randomUUID } from "node:crypto";
 import { ensureSandboxHeaders, headersFromEnsureSandbox, headersFromEnv, mergeGatewayHeaders, normalizeHeaderMap, requestHeaders } from "./headers.js";
-import { grokBotActiveAccountKey, hasGrokBotAppCredentials, hasGrokBotGatewaySession, loadGrokBotAppCredentials, loadGrokBotGatewaySession } from "./app-session.js";
+import {
+  descriptorErrorHint,
+  grokBotActiveAccountKey,
+  hasGrokBotAppCredentials,
+  hasGrokBotGatewaySession,
+  loadGrokBotAppCredentials,
+  loadGrokBotGatewaySession,
+} from "./app-session.js";
 import { AVATAR_COLORS, AVATAR_SHAPES, MAX_GROUP_MEMBERS } from "./store.js";
 import { assertAllowedCredentialUrl, redactSecrets } from "./url-policy.js";
 import { grokApproval, grokApprovalResponseSchema } from "./grok-approvals.js";
 
-class GatewayError extends Error {
-  constructor(message, { status, method } = {}) {
+export class GatewayError extends Error {
+  constructor(message, { status, method, code, reason, hint } = {}) {
     super(message);
     this.name = "GatewayError";
     this.status = status;
     this.method = method;
+    if (code !== undefined) this.code = code;
+    if (reason !== undefined) this.reason = reason;
+    if (hint !== undefined) this.hint = hint;
   }
+}
+
+function isHibernatedResponse(status, headers) {
+  return (
+    status === 417 &&
+    headers?.get?.("x-anyrun-error-source") === "anyrun-proxy" &&
+    headers?.get?.("x-anyrun-failure-reason") === "pod_hibernated"
+  );
+}
+
+function classifyHttpFailure(method, status, headers, detail = "") {
+  if (isHibernatedResponse(status, headers)) {
+    return {
+      reason: "gateway-hibernated",
+      hint: "The Grok Bot box is hibernated. Open Grok Bot desktop to wake the box, or check `gbot doctor` for active account credentials. Do not blindly resend a message before checking the thread.",
+    };
+  }
+  if (status === 401 || status === 403) {
+    return {
+      reason: "auth-failed",
+      hint: "Gateway credentials were rejected or expired. Re-sign in to Grok Bot desktop (or refresh CURSOR_ACCESS_TOKEN / GROK_BOT_GATEWAY_TOKEN) and run `gbot doctor`.",
+    };
+  }
+  if (status === 404) {
+    return {
+      reason: "gateway-not-found",
+      hint: method === "EnsureSandBox"
+        ? "Backend EnsureSandBox endpoint returned 404. Check CURSOR_API_BASE_URL and the installed Grok Bot app version (`gbot doctor`)."
+        : "Gateway endpoint returned 404 (often caused by a stale cached gateway route after the Grok Bot box slept or restarted). Open Grok Bot desktop to refresh gateway-descriptor.json, or run `gbot doctor`.",
+    };
+  }
+  if (status === 409) {
+    if (/runs on the server|update the app|version of the app/i.test(String(detail ?? ""))) {
+      return {
+        reason: "server-bot-unsupported",
+        hint: "This bot runs on the server and cannot be messaged by the current Grok Bot app/gateway version (message was not delivered; do not resend). Update the Grok Bot desktop app and reconnect.",
+      };
+    }
+    return {
+      reason: "gateway-conflict",
+      hint: "Gateway rejected the request with HTTP 409 Conflict (message was not delivered; inspect the error detail before retrying).",
+    };
+  }
+  if (status === 429) {
+    return {
+      reason: "gateway-rate-limited",
+      hint: "Gateway rate-limited the request. Wait briefly before retrying.",
+    };
+  }
+  if (status >= 500) {
+    return {
+      reason: "gateway-unavailable",
+      hint: "Gateway returned a server error. Check Grok Bot box status and `gbot doctor`; if this happened while sending, check the thread before resending.",
+    };
+  }
+  return {};
+}
+
+function classifySessionError(error) {
+  const code = error && typeof error === "object" && typeof error.code === "string"
+    ? error.code
+    : "UNUSABLE_SESSION";
+  const reason = code === "UNSUPPORTED_VERSION" ? "descriptor-unsupported-version" : "descriptor-unusable";
+  const versionMatch = error instanceof Error ? /version\s+(\d+)/i.exec(error.message) : null;
+  const hint = descriptorErrorHint(code, versionMatch ? Number(versionMatch[1]) : undefined);
+  return { code, reason, hint };
 }
 
 // ponytail: fixed 30 s deadline and buffered byte cap; upgrade path is per-method budgets plus streaming reads.
@@ -70,7 +146,11 @@ function sessionFromApp(options) {
     // Descriptor present but unusable (e.g. Windows Local State missing). Fall
     // through to CURSOR_ACCESS_TOKEN → EnsureSandBox when that token is set.
     if (accessTokenFromEnv()) return null;
-    throw error instanceof Error ? new GatewayError(error.message) : error;
+    if (error instanceof Error) {
+      const classified = classifySessionError(error);
+      throw new GatewayError(`${error.message} — ${classified.hint}`, classified);
+    }
+    throw error;
   }
   if (!loaded) return null;
   return {
@@ -146,12 +226,21 @@ async function ensureSandbox(accessToken, { signal, teamId } = {}) {
   assertGatewayActive(signal);
   if (!res.ok) {
     const detail = body.message || body.error || body.raw || res.statusText;
-    throw new GatewayError("EnsureSandBox failed: " + res.status + " " + redactSecrets(detail), { status: res.status, method: "EnsureSandBox" });
+    const classified = classifyHttpFailure("EnsureSandBox", res.status, res.headers, detail);
+    const suffix = classified.hint ? ` — ${classified.hint}` : "";
+    throw new GatewayError(
+      "EnsureSandBox failed: " + res.status + " " + redactSecrets(detail) + suffix,
+      { status: res.status, method: "EnsureSandBox", ...classified },
+    );
   }
   const gatewayUrl = pick(body, "gatewayUrl", "gateway_url");
   const gatewayToken = pick(body, "gatewayToken", "gateway_token");
   if (!gatewayUrl || !gatewayToken) {
-    throw new GatewayError("EnsureSandBox returned no gatewayUrl/gatewayToken. Auth may be a dashboard API key (those do not work).");
+    const hint = "EnsureSandBox did not return gateway credentials. Sign in to Grok Bot desktop or supply a valid user CURSOR_ACCESS_TOKEN (not a dashboard API key).";
+    throw new GatewayError(
+      "EnsureSandBox returned no gatewayUrl/gatewayToken. Auth may be a dashboard API key (those do not work).",
+      { method: "EnsureSandBox", reason: "auth-failed", hint },
+    );
   }
   return { gatewayUrl: assertAllowedCredentialUrl(String(gatewayUrl).replace(/\/$/, ""), { kind: "gateway" }), gatewayToken: String(gatewayToken), gatewayHeaders: mergeGatewayHeaders(headersFromEnsureSandbox(body), headersFromEnv()) };
 }
@@ -180,7 +269,11 @@ export async function connectGateway({ signal, appSessionOptions } = {}) {
       reconnectStates.set(session, { accountKey: credentials.accountKey, appSessionOptions, generation: 0, pending: null });
       return session;
     }
-    throw new GatewayError("Set CURSOR_ACCESS_TOKEN, or GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN. Do not use a Cursor dashboard API key.");
+    const hint = "Open Grok Bot desktop and sign in (or wake the box), or set CURSOR_ACCESS_TOKEN or GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN. Run `gbot doctor` to inspect visible auth sources.";
+    throw new GatewayError(
+      "No Grok Bot gateway session or credentials found. Set CURSOR_ACCESS_TOKEN, or GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN. Do not use a Cursor dashboard API key. — " + hint,
+      { code: "MISSING_DESCRIPTOR", reason: "descriptor-missing", hint },
+    );
   }
   const session = await ensureSandbox(token, { signal });
   reconnectStates.set(session, { accessToken: token, generation: 0, pending: null });
@@ -241,15 +334,18 @@ async function gatewayCall(session, method, body = {}, { signal, reconnected = f
   if (!res.ok) {
     if (
       !reconnected && READ_ONLY_METHODS.has(method) && reconnectState &&
-      res.status === 417 &&
-      res.headers.get("x-anyrun-error-source") === "anyrun-proxy" &&
-      res.headers.get("x-anyrun-failure-reason") === "pod_hibernated"
+      isHibernatedResponse(res.status, res.headers)
     ) {
       await refreshGateway(session, reconnectState, generation, signal);
       return gatewayCall(session, method, body, { signal, reconnected: true });
     }
     const detail = data.message || data.error || data.raw || res.statusText;
-    throw new GatewayError(method + " failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)), { status: res.status, method });
+    const classified = classifyHttpFailure(method, res.status, res.headers, detail);
+    const suffix = classified.hint ? ` — ${classified.hint}` : "";
+    throw new GatewayError(
+      method + " failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)) + suffix,
+      { status: res.status, method, ...classified },
+    );
   }
   return data;
 }
@@ -305,8 +401,16 @@ function resolveFromList(records, ref) {
   if (byId) return byId;
   const matches = records.filter((r) => r.name.toLowerCase() === needle || r.title.toLowerCase() === needle);
   if (matches.length === 1) return matches[0];
-  if (matches.length === 0) throw new GatewayError("No bot or group named \"" + ref + "\"");
-  throw new GatewayError("Ambiguous name \"" + ref + "\"");
+  if (matches.length === 0) {
+    throw new GatewayError("No bot or group named \"" + ref + "\"", {
+      reason: "target-not-found",
+      hint: "Run `gbot bots list` or `gbot groups list` to inspect available names and IDs.",
+    });
+  }
+  throw new GatewayError("Ambiguous name \"" + ref + "\"", {
+    reason: "target-ambiguous",
+    hint: "Multiple targets match; pass the exact id from `gbot bots list` or `gbot groups list`.",
+  });
 }
 
 export async function resolveRef(session, ref, { signal } = {}) {
@@ -505,35 +609,117 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
     // Delivery states: the server answered no (rejected) vs the request may have landed (unknown).
     // Never retry an unknown delivery blindly; read the thread first.
     const delivery = err?.delivery ?? (err instanceof GatewayError && err.status != null && err.status < 500 ? "rejected" : "unknown");
+    let verification;
+    if (delivery === "unknown" && extra.verify === true) {
+      verification = await verifySendInTranscript(session, rec.id, body.clientNonce, {
+        signal: extra.signal,
+        delaysMs: extra.verifyDelaysMs,
+      });
+      if (verification.status === "delivered") {
+        return {
+          target: rec,
+          result: {},
+          delivery: "accepted",
+          messageId: verification.messageId,
+          verification: { ...verification, recoveredFromError: true },
+        };
+      }
+    }
     const error = delivery === "unknown" && err instanceof Error && !/delivery unknown/.test(err.message)
       ? Object.assign(new Error(err.message, { cause: err }), err, { name: err.name })
       : err;
     if (error && error.delivery == null) error.delivery = delivery;
     if (error && error.targetId == null) error.targetId = rec.id;
+    if (error && verification !== undefined) error.verification = verification;
     if (error !== err) error.message += " (delivery unknown; check the thread before resending)";
     throw error;
   }
   let messageId = data && typeof data === "object" && typeof data.messageId === "string" ? data.messageId : null;
+  let verification;
   // Current Grok Bot gateways answer `{ accepted: true }` without a messageId. A bare flag is not a
   // receipt, so look for our clientNonce in the transcript tail and use that entry's id instead.
-  if (!messageId && data && typeof data === "object" && data.accepted === true) {
-    messageId = await transcriptEntryIdForNonce(session, rec.id, body.clientNonce, extra.signal);
+  if (!messageId && ((data && typeof data === "object" && data.accepted === true) || extra.verify === true)) {
+    verification = await verifySendInTranscript(session, rec.id, body.clientNonce, {
+      signal: extra.signal,
+      delaysMs: extra.verifyDelaysMs,
+    });
+    if (verification.status === "delivered") {
+      messageId = verification.messageId;
+    }
   }
   // Only a confirmed receipt counts as accepted; anything else is unknown, never a silent accept.
   // ponytail: full send/execution correlation envelope stays in #37.
-  return { target: rec, result: data && typeof data === "object" ? data : {}, delivery: messageId ? "accepted" : "unknown", ...(messageId ? { messageId } : {}) };
+  return {
+    target: rec,
+    result: data && typeof data === "object" ? data : {},
+    delivery: messageId ? "accepted" : "unknown",
+    ...(messageId ? { messageId } : {}),
+    ...(verification !== undefined ? { verification } : {}),
+  };
 }
 
-// Best effort: any failure leaves the send `unknown` rather than throwing after the prompt left.
-async function transcriptEntryIdForNonce(session, agentId, clientNonce, signal) {
-  try {
-    const data = await gatewayCall(session, "getAgentTranscriptTail", { id: agentId, limit: 20 }, { signal });
-    const entries = data && Array.isArray(data.entries) ? data.entries : [];
-    const hit = entries.find((e) => e && e.clientNonce === clientNonce && typeof e.id === "string" && e.id);
-    return hit ? hit.id : null;
-  } catch {
-    return null;
+const DEFAULT_VERIFY_DELAYS_MS = [150, 350];
+
+function sleepWithSignal(ms, signal) {
+  if (ms <= 0 || signal?.aborted) return Promise.resolve();
+  return new Promise((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener?.("abort", onAbort);
+      resolve();
+    }, ms);
+    timer.unref?.();
+    signal?.addEventListener?.("abort", onAbort, { once: true });
+  });
+}
+
+function entryMatchesNonce(entry, clientNonce) {
+  if (!entry || typeof entry !== "object") return false;
+  if (typeof entry.id !== "string" || !entry.id) return false;
+  if (entry.clientNonce === clientNonce) return true;
+  if (entry.metadata && typeof entry.metadata === "object" && entry.metadata.clientNonce === clientNonce) {
+    return true;
   }
+  return false;
+}
+
+// Best effort: polls getAgentTranscriptTail with bounded delays looking for our clientNonce.
+// Any failure leaves the send `unknown` rather than throwing after the prompt left, and NEVER resends.
+async function verifySendInTranscript(session, agentId, clientNonce, { signal, delaysMs = DEFAULT_VERIFY_DELAYS_MS } = {}) {
+  const schedule = [0, ...(Array.isArray(delaysMs) ? delaysMs : [])];
+  let attempts = 0;
+  let readFailed = false;
+  for (const delay of schedule) {
+    if (signal?.aborted) break;
+    if (delay > 0) {
+      await sleepWithSignal(delay, signal);
+      if (signal?.aborted) break;
+    }
+    attempts += 1;
+    try {
+      const data = await gatewayCall(session, "getAgentTranscriptTail", { id: agentId, limit: 20 }, { signal });
+      const entries = data && Array.isArray(data.entries) ? data.entries : [];
+      const hit = entries.find((e) => entryMatchesNonce(e, clientNonce));
+      if (hit) {
+        return { status: "delivered", checked: true, method: "clientNonce", messageId: hit.id, attempts };
+      }
+      readFailed = false;
+    } catch (error) {
+      readFailed = true;
+      if (signal?.aborted || (error instanceof GatewayError && error.status != null && error.status >= 400 && error.status < 500)) {
+        break;
+      }
+    }
+  }
+  return {
+    status: "unknown",
+    checked: true,
+    attempts,
+    reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found",
+  };
 }
 
 export async function getTranscriptTail(session, ref, limit = 40) {

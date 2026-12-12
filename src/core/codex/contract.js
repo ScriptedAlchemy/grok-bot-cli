@@ -83,7 +83,7 @@ export function outcomeFromError(error, opts = {}) {
   if (error && typeof error === "object") {
     for (const key of [
       "delivery", "reason", "mode", "threadId", "turnId", "targetId", "messageId",
-      "correlationId", "refused", "hop", "hostId", "hostName", "hint", "code",
+      "correlationId", "refused", "hop", "hostId", "hostName", "hint", "code", "status", "verification",
     ]) {
       if (error[key] !== undefined) out[key] = error[key];
     }

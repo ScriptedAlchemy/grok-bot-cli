@@ -7,6 +7,7 @@ import test from "node:test";
 
 import {
   hasGrokBotAppCredentials,
+  inspectGrokBotAppCredentials,
   loadGrokBotAppCredentials,
   grokBotAppVersion,
   decryptSafeStorageString,
@@ -124,7 +125,15 @@ for (const version of [2, 3, 4]) {
       platform: "darwin",
       home,
       getKeychainPassword: () => "demo-password",
-    }), { present: true, usable: true });
+    }), {
+      present: true,
+      usable: true,
+      path: grokBotGatewayDescriptorPath(home, "darwin"),
+      version,
+      entryCount: 1,
+      savedAtMs: 1_787_000_000_000,
+      savedAt: new Date(1_787_000_000_000).toISOString(),
+    });
   });
 
   test(`rejects a version ${version} descriptor with no entries`, () => {
@@ -245,9 +254,14 @@ test("reports a present but unusable Grok Bot app session", () => {
   assert.deepEqual(status, {
     present: true,
     usable: false,
+    path: grokBotGatewayDescriptorPath(home, "darwin"),
+    version: 2,
+    entryCount: 0,
     code: "EMPTY_ENTRIES",
     error: "Grok Bot gateway descriptor has no saved gateway entries.",
+    hint: status.hint,
   });
+  assert.match(status.hint, /box sleeps|gateway-descriptor\.json/i);
 });
 
 function encryptLinuxSafeStorage(clear, prefix, password) {
@@ -432,7 +446,15 @@ test("reports a version 3 Windows app session as usable", () => {
     home: "/tmp/unused",
     appData,
     unprotectData: unprotectDemoKey,
-  }), { present: true, usable: true });
+  }), {
+    present: true,
+    usable: true,
+    path: grokBotGatewayDescriptorPath("/tmp/unused", "win32", { APPDATA: appData }),
+    version: 3,
+    entryCount: 1,
+    savedAtMs: 1,
+    savedAt: new Date(1).toISOString(),
+  });
 });
 
 for (const [label, entries, code] of [
@@ -502,9 +524,14 @@ test("reports a Windows app session without a Safe Storage key", () => {
   assert.deepEqual(status, {
     present: true,
     usable: false,
+    path: grokBotGatewayDescriptorPath("/tmp/unused", "win32", { APPDATA: appData }),
+    version: 2,
+    entryCount: 1,
     code: "MISSING_SAFE_STORAGE_KEY",
     error: "Grok Bot Local State has no Safe Storage key.",
+    hint: status.hint,
   });
+  assert.match(status.hint, /Safe Storage key/i);
 });
 
 function writeActiveAccount(active = "selected", version = 1) {
@@ -608,4 +635,66 @@ test("detects installed macOS app version instead of a fixed backend version", (
   writeFileSync(join(dir, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.68.1</string></dict></plist>`);
   if (process.platform === "darwin") assert.equal(grokBotAppVersion({ home, platform: "darwin" }), "0.68.1");
   assert.equal(grokBotAppVersion({ home, platform: "linux" }), null);
+});
+
+test("inspectGrokBotGatewaySession classifies missing descriptor, unsupported platform, and unsupported version", () => {
+  const emptyHome = mkdtempSync(join(tmpdir(), "gbot-missing-"));
+  const missing = inspectGrokBotGatewaySession({ platform: "linux", home: emptyHome, env: {} });
+  assert.equal(missing.present, false);
+  assert.equal(missing.usable, false);
+  assert.equal(missing.code, "MISSING_DESCRIPTOR");
+  assert.equal(missing.path, grokBotGatewayDescriptorPath(emptyHome, "linux", {}));
+  assert.match(missing.hint, /box sleeps|CURSOR_ACCESS_TOKEN/i);
+
+  const unsupportedPlatform = inspectGrokBotGatewaySession({ platform: "freebsd", home: emptyHome, env: {} });
+  assert.equal(unsupportedPlatform.present, false);
+  assert.equal(unsupportedPlatform.usable, false);
+  assert.equal(unsupportedPlatform.code, "UNSUPPORTED_PLATFORM");
+  assert.match(unsupportedPlatform.hint, /macOS, Linux, and Windows/i);
+
+  const v5Home = writeWrappedDescriptor({ version: 5, entries: { only: { encrypted: ENCRYPTED_DESCRIPTOR, savedAtMs: 1_790_000_000_000 } } });
+  const v5 = inspectGrokBotGatewaySession({ platform: "darwin", home: v5Home, getKeychainPassword: () => "demo-password" });
+  assert.equal(v5.present, true);
+  assert.equal(v5.usable, false);
+  assert.equal(v5.code, "UNSUPPORTED_VERSION");
+  assert.equal(v5.version, 5);
+  assert.equal(v5.entryCount, 1);
+  assert.equal(v5.savedAtMs, 1_790_000_000_000);
+  assert.equal(v5.savedAt, new Date(1_790_000_000_000).toISOString());
+  assert.match(v5.hint, /Upgrade grok-bot-cli.*version 5/i);
+});
+
+test("inspectGrokBotAppCredentials classifies missing, inactive, unsupported, corrupt, and usable credentials without leaking secrets", () => {
+  const emptyHome = mkdtempSync(join(tmpdir(), "gbot-creds-empty-"));
+  const missing = inspectGrokBotAppCredentials({ platform: "linux", home: emptyHome, env: {} });
+  assert.equal(missing.present, false);
+  assert.equal(missing.usable, false);
+  assert.equal(missing.code, "MISSING_CREDENTIALS_FILE");
+
+  const activeOpts = writeActiveAccount("selected", 1);
+  const usable = inspectGrokBotAppCredentials(activeOpts);
+  assert.equal(usable.present, true);
+  assert.equal(usable.usable, true);
+  assert.equal(JSON.stringify(usable).includes("selected-token"), false);
+  assert.equal(JSON.stringify(usable).includes("selected"), false);
+
+  const inactive = inspectGrokBotAppCredentials(writeActiveAccount(null, 1));
+  assert.equal(inactive.present, true);
+  assert.equal(inactive.usable, false);
+  assert.equal(inactive.code, "NO_ACTIVE_ACCOUNT");
+
+  const unsupported = inspectGrokBotAppCredentials(writeActiveAccount("selected", 9));
+  assert.equal(unsupported.present, true);
+  assert.equal(unsupported.usable, false);
+  assert.equal(unsupported.code, "UNSUPPORTED_CREDENTIALS");
+  assert.equal(unsupported.version, 9);
+
+  const corruptHome = mkdtempSync(join(tmpdir(), "gbot-creds-corrupt-"));
+  const dir = join(corruptHome, ".config/Grok Bot");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "sand-secrets.json"), "{broken");
+  const corrupt = inspectGrokBotAppCredentials({ platform: "linux", home: corruptHome, env: {} });
+  assert.equal(corrupt.present, true);
+  assert.equal(corrupt.usable, false);
+  assert.equal(corrupt.code, "CORRUPT_CREDENTIALS");
 });

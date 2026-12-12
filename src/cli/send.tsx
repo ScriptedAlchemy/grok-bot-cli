@@ -55,6 +55,10 @@ export const config = {
         type: 'string',
       },
       target: { type: 'string' },
+      verify: {
+        description: 'Verify uncertain delivery against the thread tail using clientNonce (never resends)',
+        type: 'boolean',
+      },
     },
     required: ['target', 'message'],
     type: 'object',
@@ -74,6 +78,19 @@ export const inputSchema = backendFlagsSchema
     noHistory: z.boolean().default(false),
     replyTo: z.string().min(1).optional(),
     target: z.string().min(1),
+    verify: z.boolean().default(false),
+  })
+  .strict();
+
+const verificationSchema = z
+  .object({
+    attempts: z.number().int().min(0),
+    checked: z.boolean(),
+    messageId: z.string().optional(),
+    method: z.literal('clientNonce').optional(),
+    reason: z.enum(['aborted', 'nonce-not-found', 'transcript-read-failed']).optional(),
+    recoveredFromError: z.boolean().optional(),
+    status: z.enum(['delivered', 'unknown']),
   })
   .strict();
 
@@ -91,6 +108,7 @@ const receiptSchema = z
     name: z.string(),
     replyTo: z.string().optional(),
     result: z.record(z.string(), z.json()),
+    verification: verificationSchema.optional(),
   })
   .strict();
 
@@ -119,6 +137,7 @@ const deliver = async (
       threadId: envCodexThreadId(),
       cwd: input.expectedCwd ?? process.cwd(),
     }),
+    input.verify ? { verify: true } : undefined,
   );
   saveHistory(out, {
     dir: input.historyDir,
@@ -136,6 +155,7 @@ const deliver = async (
         ? ('accepted' as const)
         : ('unknown' as const),
     ...(typeof out.messageId === 'string' ? { messageId: out.messageId } : {}),
+    ...(out.verification ? { verification: verificationSchema.parse(out.verification) } : {}),
     envelopeId: envelope.messageId,
     correlationId: envelope.correlationId,
     ...(input.replyTo ? { replyTo: input.replyTo } : {}),
@@ -183,7 +203,9 @@ export default async function send({
   }
   const text =
     value.exitCode === 0
-      ? `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}; envelope ${value.envelopeId}`
+      ? value.delivery === 'unknown'
+        ? `Sent to ${value.kind} ${value.name} (${value.id}); delivery unknown (check the thread before resending); envelope ${value.envelopeId}`
+        : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? ' (verified in thread)' : ''}; envelope ${value.envelopeId}`
       : value.error;
   return (
     <Agent.Result value={value}>

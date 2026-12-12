@@ -326,19 +326,176 @@ export function loadGrokBotGatewaySession({
   };
 }
 
-export function inspectGrokBotGatewaySession(options = {}) {
-  if (!hasGrokBotGatewaySession(options)) {
-    return { present: false, usable: false };
+export function descriptorErrorHint(code, version) {
+  switch (code) {
+    case "MISSING_DESCRIPTOR":
+      return "No cached gateway descriptor found (this is common after the Grok Bot box sleeps). Open Grok Bot desktop, or rely on active account credentials / CURSOR_ACCESS_TOKEN.";
+    case "UNSUPPORTED_PLATFORM":
+      return "Grok Bot desktop app sessions are supported on macOS, Linux, and Windows only. Set GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN or CURSOR_ACCESS_TOKEN.";
+    case "UNSUPPORTED_VERSION":
+      return `Upgrade grok-bot-cli to support gateway descriptor version ${version ?? "unknown"}, or set CURSOR_ACCESS_TOKEN / GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN.`;
+    case "EMPTY_ENTRIES":
+      return "The cached gateway route was cleared (often when the Grok Bot box sleeps). Open Grok Bot desktop to refresh gateway-descriptor.json, or set CURSOR_ACCESS_TOKEN.";
+    case "AMBIGUOUS_ENTRIES":
+      return "Multiple cached gateway entries exist without an active selection. Sign out and back in within Grok Bot desktop, or set CURSOR_ACCESS_TOKEN / GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN.";
+    case "MISSING_ENCRYPTED_PAYLOAD":
+      return "Gateway descriptor is missing its encrypted payload. Re-open Grok Bot desktop to regenerate it.";
+    case "INCOMPLETE_DESCRIPTOR":
+      return "Decrypted gateway descriptor is missing baseUrl or token. Re-open Grok Bot desktop to refresh it.";
+    case "MISSING_SAFE_STORAGE_KEY":
+      return "Grok Bot Local State has no Safe Storage key. Launch Grok Bot desktop under this user account, or set CURSOR_ACCESS_TOKEN.";
+    default:
+      return "Failed to read or decrypt gateway-descriptor.json (keychain/keyring mismatch or corrupted file). Re-open Grok Bot desktop, or set CURSOR_ACCESS_TOKEN.";
   }
+}
+
+function readDescriptorMetadata(path) {
+  let wrapped;
   try {
-    loadGrokBotGatewaySession(options);
-    return { present: true, usable: true };
+    wrapped = JSON.parse(readFileSync(path, "utf8"));
+  } catch {
+    return {};
+  }
+  if (!wrapped || typeof wrapped !== "object" || Array.isArray(wrapped)) return {};
+  const meta = {};
+  if (typeof wrapped.version === "number" && Number.isInteger(wrapped.version)) {
+    meta.version = wrapped.version;
+  }
+  let savedAtMs;
+  if (wrapped.entries && typeof wrapped.entries === "object" && !Array.isArray(wrapped.entries)) {
+    const entries = Object.values(wrapped.entries);
+    meta.entryCount = entries.length;
+    if (entries.length === 1 && typeof entries[0]?.savedAtMs === "number" && Number.isFinite(entries[0].savedAtMs)) {
+      savedAtMs = entries[0].savedAtMs;
+    }
+  } else if (typeof wrapped.savedAtMs === "number" && Number.isFinite(wrapped.savedAtMs)) {
+    savedAtMs = wrapped.savedAtMs;
+  }
+  if (savedAtMs !== undefined) {
+    meta.savedAtMs = savedAtMs;
+    meta.savedAt = new Date(savedAtMs).toISOString();
+  }
+  return meta;
+}
+
+export function inspectGrokBotAppCredentials(options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (!SUPPORTED_PLATFORMS.has(platform)) {
+    return {
+      present: false,
+      usable: false,
+      code: "UNSUPPORTED_PLATFORM",
+      hint: descriptorErrorHint("UNSUPPORTED_PLATFORM"),
+    };
+  }
+  const home = options.home ?? homedir();
+  const effectiveEnv = sessionEnv(options);
+  const path = join(grokBotAppDataPath(home, platform, effectiveEnv), "sand-secrets.json");
+  if (!existsSync(path)) {
+    return {
+      present: false,
+      usable: false,
+      path,
+      code: "MISSING_CREDENTIALS_FILE",
+      hint: "Sign in to Grok Bot desktop to enable automatic box-wake reconnection when gateway-descriptor.json is absent.",
+    };
+  }
+  let stored;
+  try {
+    stored = JSON.parse(readFileSync(path, "utf8"));
   } catch (error) {
     return {
       present: true,
       usable: false,
-      code: error instanceof GrokBotGatewaySessionError ? error.code : "UNUSABLE_SESSION",
+      path,
+      code: "CORRUPT_CREDENTIALS",
       error: error instanceof Error ? error.message : String(error),
+      hint: "Grok Bot account storage could not be parsed. Re-sign in to Grok Bot desktop or set CURSOR_ACCESS_TOKEN.",
+    };
+  }
+  if (stored?.version != null && stored.version !== 1) {
+    return {
+      present: true,
+      usable: false,
+      path,
+      ...(typeof stored.version === "number" ? { version: stored.version } : {}),
+      code: "UNSUPPORTED_CREDENTIALS",
+      error: "Unsupported Grok Bot account storage version.",
+      hint: "Upgrade grok-bot-cli to support this Grok Bot account storage version, or set CURSOR_ACCESS_TOKEN.",
+    };
+  }
+  let accounts;
+  try {
+    accounts = JSON.parse(stored?.["cursor-accounts"] ?? "null");
+  } catch (error) {
+    return {
+      present: true,
+      usable: false,
+      path,
+      code: "CORRUPT_CREDENTIALS",
+      error: error instanceof Error ? error.message : String(error),
+      hint: "Grok Bot account storage could not be parsed. Re-sign in to Grok Bot desktop or set CURSOR_ACCESS_TOKEN.",
+    };
+  }
+  if (typeof accounts?.active !== "string" || !Object.hasOwn(accounts.accounts ?? {}, accounts.active)) {
+    return {
+      present: true,
+      usable: false,
+      path,
+      code: "NO_ACTIVE_ACCOUNT",
+      hint: "Grok Bot desktop has no signed-in active account. Open Grok Bot desktop and sign in.",
+    };
+  }
+  const active = accounts.accounts[accounts.active];
+  if (typeof active?.["cursor-access-token"] !== "string" || !active["cursor-access-token"]) {
+    return {
+      present: true,
+      usable: false,
+      path,
+      code: "INCOMPLETE_CREDENTIALS",
+      error: "Grok Bot active account has no access token.",
+      hint: "Active Grok Bot account is missing its access token. Sign out and back in within Grok Bot desktop.",
+    };
+  }
+  return { present: true, usable: true, path };
+}
+
+export function inspectGrokBotGatewaySession(options = {}) {
+  const platform = options.platform ?? process.platform;
+  if (!SUPPORTED_PLATFORMS.has(platform)) {
+    return {
+      present: false,
+      usable: false,
+      code: "UNSUPPORTED_PLATFORM",
+      hint: descriptorErrorHint("UNSUPPORTED_PLATFORM"),
+    };
+  }
+  const home = options.home ?? homedir();
+  const effectiveEnv = sessionEnv(options);
+  const path = grokBotGatewayDescriptorPath(home, platform, effectiveEnv);
+  if (!existsSync(path)) {
+    return {
+      present: false,
+      usable: false,
+      path,
+      code: "MISSING_DESCRIPTOR",
+      hint: descriptorErrorHint("MISSING_DESCRIPTOR"),
+    };
+  }
+  const meta = readDescriptorMetadata(path);
+  try {
+    loadGrokBotGatewaySession(options);
+    return { present: true, usable: true, path, ...meta };
+  } catch (error) {
+    const code = error instanceof GrokBotGatewaySessionError ? error.code : "UNUSABLE_SESSION";
+    return {
+      present: true,
+      usable: false,
+      path,
+      ...meta,
+      code,
+      error: error instanceof Error ? error.message : String(error),
+      hint: descriptorErrorHint(code, meta.version),
     };
   }
 }

@@ -158,6 +158,7 @@ export async function grokSendOperation(
     ...(sent.delivery === "accepted" && typeof sent.messageId === "string"
       ? { messageId: sent.messageId }
       : {}),
+    ...(sent.verification ? { verification: sent.verification } : {}),
     replyRoute: {
       mode: "manual",
       reason: input.replyMode === "manual" ? "requested" : "source-unavailable",
