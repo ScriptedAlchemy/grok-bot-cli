@@ -8084,6 +8084,111 @@ var __webpack_modules__ = {
             module.exports = __webpack_require__("./node_modules/react/cjs/react.react-server.development.js");
         }
     },
+    "./src/cli/_shared.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        var zod__rspack_import_3 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _core_commands_js__rspack_import_0 = __webpack_require__("./src/core/commands.js");
+        var _core_store_js__rspack_import_1 = __webpack_require__("./src/core/store.js");
+        var _gbot_js__rspack_import_2 = __webpack_require__("./src/gbot.ts");
+        const backendFlagsSchema = zod__rspack_import_3.Ikc({
+            dir: zod__rspack_import_3.YjP().min(1).optional().describe('Agents directory for --files mode'),
+            files: zod__rspack_import_3.zMY().optional().describe('Force the on-disk agents store'),
+            gateway: zod__rspack_import_3.zMY().optional().describe('Force the live gateway')
+        }).strict();
+        const failureDocumentSchema = zod__rspack_import_3.Ikc({
+            delivery: zod__rspack_import_3.k5n([
+                'accepted',
+                'queued',
+                'rejected',
+                'unknown'
+            ]),
+            error: zod__rspack_import_3.YjP(),
+            exitCode: zod__rspack_import_3.euz(1)
+        }).catchall(zod__rspack_import_3.Pq9());
+        const redactBackendErrors = (backend)=>new Proxy(backend, {
+                get (target, property, receiver) {
+                    const value = Reflect.get(target, property, receiver);
+                    return typeof value === 'function' ? (...args)=>withRedactedErrors(()=>value.apply(target, args)) : value;
+                }
+            });
+        const openBackendFromInput = async (input, options = {})=>withRedactedErrors(async ()=>redactBackendErrors(await openBackend({
+                    files: Boolean(input.files),
+                    gateway: Boolean(input.gateway),
+                    requiresGateway: Boolean(options.requiresGateway),
+                    root: input.dir
+                })));
+        const avatarShapeSchema = zod__rspack_import_3.k5n(_core_store_js__rspack_import_1.Jb);
+        const avatarColorSchema = zod__rspack_import_3.k5n(_core_store_js__rspack_import_1.T7);
+        const onOffSchema = zod__rspack_import_3.k5n([
+            'on',
+            'off'
+        ]);
+        const parseOnOff = (value)=>value === 'on';
+        const agentSummarySchema = zod__rspack_import_3.Ikc({
+            avatarColor: zod__rspack_import_3.YjP().optional(),
+            avatarShape: zod__rspack_import_3.YjP().optional(),
+            description: zod__rspack_import_3.YjP().optional(),
+            harness: zod__rspack_import_3.YjP().optional(),
+            hiddenFromSidebar: zod__rspack_import_3.zMY().optional(),
+            id: zod__rspack_import_3.YjP(),
+            kind: zod__rspack_import_3.k5n([
+                'bot',
+                'group'
+            ]),
+            members: zod__rspack_import_3.YOg(zod__rspack_import_3.YjP()).optional(),
+            name: zod__rspack_import_3.YjP(),
+            notifyOnAgentUpdates: zod__rspack_import_3.zMY().optional(),
+            title: zod__rspack_import_3.YjP().optional()
+        }).strict();
+        const skillSchema = zod__rspack_import_3.Ikc({
+            description: zod__rspack_import_3.YjP(),
+            id: zod__rspack_import_3.YjP(),
+            name: zod__rspack_import_3.YjP(),
+            pluginId: zod__rspack_import_3.YjP().optional(),
+            source: zod__rspack_import_3.YjP(),
+            sourceRef: zod__rspack_import_3.YjP().optional()
+        }).strict();
+        const createFieldsSchema = zod__rspack_import_3.Ikc({
+            avatarColor: avatarColorSchema.optional(),
+            avatarShape: avatarShapeSchema.optional(),
+            description: zod__rspack_import_3.YjP().optional(),
+            name: zod__rspack_import_3.YjP().min(1),
+            title: zod__rspack_import_3.YjP().optional()
+        }).strict();
+        const updateFieldsSchema = zod__rspack_import_3.Ikc({
+            avatarColor: avatarColorSchema.optional(),
+            avatarShape: avatarShapeSchema.optional(),
+            description: zod__rspack_import_3.YjP().optional(),
+            hidden: onOffSchema.optional(),
+            name: zod__rspack_import_3.YjP().min(1).optional(),
+            notify: onOffSchema.optional(),
+            title: zod__rspack_import_3.YjP().optional()
+        }).strict();
+        const toCreateInput = (fields)=>({
+                avatarColor: fields.avatarColor ?? '',
+                avatarShape: fields.avatarShape ?? '',
+                description: fields.description ?? '',
+                name: fields.name,
+                title: fields.title ?? ''
+            });
+        const toUpdatePatch = (fields)=>{
+            const patch = {};
+            if (fields.name !== undefined) patch.name = fields.name;
+            if (fields.description !== undefined) patch.description = fields.description;
+            if (fields.title !== undefined) patch.title = fields.title;
+            if (fields.avatarShape !== undefined) patch.avatarShape = fields.avatarShape;
+            if (fields.avatarColor !== undefined) patch.avatarColor = fields.avatarColor;
+            if (fields.notify !== undefined) patch.notifyOnAgentUpdates = parseOnOff(fields.notify);
+            if (fields.hidden !== undefined) patch.hiddenFromSidebar = parseOnOff(fields.hidden);
+            if (Object.keys(patch).length === 0) {
+                throw new Error("update needs at least one of --name --description --title --avatar-shape --avatar-color --notify --hidden");
+            }
+            return patch;
+        };
+        __webpack_require__.d(__webpack_exports__, {}, {
+            R9: failureDocumentSchema,
+            t_: agentSummarySchema
+        });
+    },
     "./src/core/chatgpt-desktop/app-server-fallback.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         var _codex_bridge_js__rspack_import_0 = __webpack_require__("./src/core/codex-bridge.js");
         var _errors_js__rspack_import_1 = __webpack_require__("./src/core/chatgpt-desktop/errors.ts");
@@ -12235,6 +12340,177 @@ var __webpack_modules__ = {
             jS: waitSchema
         });
     },
+    "./src/core/doctor-routes.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        var zod__rspack_import_3 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _app_session_js__rspack_import_0 = __webpack_require__("./src/core/app-session.js");
+        var _gateway_js__rspack_import_1 = __webpack_require__("./src/core/gateway.js");
+        var _store_js__rspack_import_2 = __webpack_require__("./src/core/store.js");
+        const doctorResultSchema = zod__rspack_import_3.Ikc({
+            appVersion: zod__rspack_import_3.YjP().nullable(),
+            authSources: zod__rspack_import_3.Ikc({
+                active: zod__rspack_import_3.k5n([
+                    'gateway-override',
+                    'app-session',
+                    'cursor-access-token',
+                    'app-credentials',
+                    'none'
+                ]),
+                appCredentials: zod__rspack_import_3.zMY(),
+                appSession: zod__rspack_import_3.zMY(),
+                cursorAccessToken: zod__rspack_import_3.zMY(),
+                gatewayOverride: zod__rspack_import_3.zMY()
+            }).strict(),
+            candidates: zod__rspack_import_3.YOg(zod__rspack_import_3.YjP()),
+            found: zod__rspack_import_3.YOg(zod__rspack_import_3.YjP()),
+            gatewayAuthPresent: zod__rspack_import_3.zMY(),
+            grokBotAppCredentials: zod__rspack_import_3.g1P(zod__rspack_import_3.YjP(), zod__rspack_import_3.Pq9()),
+            grokBotAppSession: zod__rspack_import_3.g1P(zod__rspack_import_3.YjP(), zod__rspack_import_3.Pq9()),
+            note: zod__rspack_import_3.YjP(),
+            probe: zod__rspack_import_3.g1P(zod__rspack_import_3.YjP(), zod__rspack_import_3.Pq9()).optional(),
+            resolved: zod__rspack_import_3.YjP().nullable()
+        }).strict();
+        function stripUndefined(record) {
+            const out = {};
+            for (const [key, val] of Object.entries(record)){
+                if (val !== undefined) out[key] = val;
+            }
+            return out;
+        }
+        async function collectDoctorReport(options = {}) {
+            const candidates = (0, _store_js__rspack_import_2.ye)().filter((c)=>typeof c === 'string');
+            const found = candidates.filter(_store_js__rspack_import_2.A8);
+            let resolved = null;
+            try {
+                resolved = (0, _store_js__rspack_import_2.v1)(options.dir);
+            } catch (err) {
+                if (!(err instanceof _store_js__rspack_import_2.AD)) throw err;
+            }
+            const note = 'Live roster is on the box. A missing cached route can reconnect through the active Grok Bot account.';
+            const gatewayAuthPresent = (0, _gateway_js__rspack_import_1.nF)();
+            const grokBotAppSession = (0, _app_session_js__rspack_import_0.hd)();
+            const grokBotAppCredentials = (0, _app_session_js__rspack_import_0.kA)();
+            const appVersion = (0, _app_session_js__rspack_import_0.AO)();
+            const gatewayOverride = Boolean((process.env.GROK_BOT_GATEWAY_URL || '').trim() && (process.env.GROK_BOT_GATEWAY_TOKEN || '').trim());
+            const cursorAccessToken = Boolean((process.env.CURSOR_ACCESS_TOKEN || '').trim());
+            const sessionRecoverable = !grokBotAppSession.present || grokBotAppSession.code === 'EMPTY_ENTRIES' || grokBotAppSession.code === 'EXPIRED_DESCRIPTOR';
+            const active = gatewayOverride ? 'gateway-override' : grokBotAppSession.usable ? 'app-session' : cursorAccessToken ? 'cursor-access-token' : sessionRecoverable && grokBotAppCredentials.usable ? 'app-credentials' : 'none';
+            const authSources = {
+                active,
+                gatewayOverride,
+                appSession: grokBotAppSession.usable,
+                cursorAccessToken,
+                appCredentials: grokBotAppCredentials.usable
+            };
+            const sessionJson = stripUndefined(grokBotAppSession);
+            const credentialsJson = stripUndefined(grokBotAppCredentials);
+            const probeRaw = options.probe ? await (0, _gateway_js__rspack_import_1.B6)() : undefined;
+            const probeJson = probeRaw ? stripUndefined(probeRaw) : undefined;
+            return {
+                resolved,
+                found,
+                candidates,
+                gatewayAuthPresent,
+                authSources,
+                appVersion,
+                grokBotAppSession: sessionJson,
+                grokBotAppCredentials: credentialsJson,
+                ...probeJson ? {
+                    probe: probeJson
+                } : {},
+                note
+            };
+        }
+        function formatDoctorReport(value) {
+            const sessionJson = value.grokBotAppSession;
+            const credentialsJson = value.grokBotAppCredentials;
+            const sessionUsable = sessionJson.usable === true;
+            const sessionPresent = sessionJson.present === true;
+            const credUsable = credentialsJson.usable === true;
+            const credPresent = credentialsJson.present === true;
+            const sessionMetaParts = [];
+            if (typeof sessionJson.version === 'number') sessionMetaParts.push(`v${sessionJson.version}`);
+            if (typeof sessionJson.savedAt === 'string') sessionMetaParts.push(`saved ${sessionJson.savedAt}`);
+            if (sessionJson.stale === true) sessionMetaParts.push('stale');
+            const sessionMeta = sessionMetaParts.length ? ` (${sessionMetaParts.join(', ')})` : '';
+            const sessionCode = typeof sessionJson.code === 'string' ? ` [${sessionJson.code}]` : '';
+            const sessionError = typeof sessionJson.error === 'string' ? sessionJson.error : '';
+            const sessionHint = typeof sessionJson.hint === 'string' ? sessionJson.hint : '';
+            const sessionLines = [];
+            if (sessionUsable) {
+                sessionLines.push(`Grok Bot app session: usable${sessionMeta}`);
+            } else if (sessionPresent) {
+                sessionLines.push(`Grok Bot app session: present but unusable${sessionCode}${sessionMeta}: ${sessionError}`);
+                if (sessionHint) sessionLines.push(`  hint: ${sessionHint}`);
+            } else {
+                sessionLines.push(`Grok Bot app session: not found${sessionCode}`);
+                if (sessionHint) sessionLines.push(`  hint: ${sessionHint}`);
+            }
+            const credCode = typeof credentialsJson.code === 'string' ? ` [${credentialsJson.code}]` : '';
+            const credHint = typeof credentialsJson.hint === 'string' ? credentialsJson.hint : '';
+            const credLines = [];
+            if (credUsable) {
+                credLines.push('Grok Bot active account credentials: present');
+            } else {
+                credLines.push(`Grok Bot active account credentials: ${credPresent ? 'present but unusable' : 'not found'}${credCode}`);
+                if (credHint) credLines.push(`  hint: ${credHint}`);
+            }
+            const probeLines = [];
+            if (value.probe) {
+                const p = value.probe;
+                if (!p.connected) {
+                    probeLines.push(`live probe: failed to connect (${p.connectMs ?? 0}ms): ${p.error ?? 'unknown error'}`);
+                    if (p.hint) probeLines.push(`  hint: ${p.hint}`);
+                } else {
+                    probeLines.push(`live probe: ${p.ok ? 'ok' : 'degraded'} (connect ${p.connectMs ?? 0}ms)`);
+                    const h = p.health;
+                    if (h) {
+                        const hDetail = [
+                            typeof h.status === 'number' ? String(h.status) : undefined,
+                            `${h.latencyMs ?? 0}ms`,
+                            h.reason,
+                            h.error
+                        ].filter(Boolean).join(', ');
+                        probeLines.push(`  health: ${h.ok ? 'ok' : 'failed'} (${hDetail})`);
+                    }
+                    const l = p.listAgents;
+                    if (l?.ok) {
+                        const harnessEntries = Object.entries(l.harnesses ?? {}).map(([k, v])=>`${k}=${v}`).join(', ');
+                        probeLines.push(`  listAgents: ok (${l.latencyMs ?? 0}ms, ${l.bots ?? 0} bots, ${l.groups ?? 0} groups${harnessEntries ? `; harnesses: ${harnessEntries}` : ''})`);
+                    } else if (l) {
+                        const lDetail = [
+                            typeof l.status === 'number' ? String(l.status) : undefined,
+                            `${l.latencyMs ?? 0}ms`,
+                            l.reason,
+                            l.error
+                        ].filter(Boolean).join(', ');
+                        probeLines.push(`  listAgents: failed (${lDetail})`);
+                        if (l.hint) probeLines.push(`  hint: ${l.hint}`);
+                    }
+                }
+            }
+            return [
+                `resolved: ${value.resolved ?? '(none)'}`,
+                `gateway auth: ${value.gatewayAuthPresent ? `present (active: ${value.authSources.active})` : 'no'}`,
+                ...sessionLines,
+                ...credLines,
+                ...value.appVersion ? [
+                    `Grok Bot app version: ${value.appVersion}`
+                ] : [],
+                ...probeLines,
+                'found:',
+                value.found.length ? value.found.map((p)=>`  ${p}`).join('\n') : '  (none)',
+                'candidates:',
+                ...value.candidates.map((c)=>`  ${c}`),
+                value.note
+            ].join('\n');
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            Vl: ()=>formatDoctorReport,
+            Y7: ()=>collectDoctorReport
+        }, {
+            cd: doctorResultSchema
+        });
+    },
     "./src/core/grok-approval-routes.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         var zod__rspack_import_3 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
         var _gateway_js__rspack_import_0 = __webpack_require__("./src/core/gateway.js");
@@ -12281,6 +12557,9 @@ var __webpack_modules__ = {
             ]).optional(),
             hop: zod__rspack_import_4.aig().int().min(0).optional(),
             correlationId: id.optional(),
+            clientNonce: zod__rspack_import_4.YjP().trim().min(1).max(128).optional(),
+            replyTo: zod__rspack_import_4.YjP().min(1).max(256).optional(),
+            verify: zod__rspack_import_4.zMY().optional(),
             ...routeFields
         }).strict();
         const bridgeStartSchema = zod__rspack_import_4.Ikc({
@@ -12340,30 +12619,51 @@ var __webpack_modules__ = {
         }
         async function grokSendOperation(input, context) {
             const route = destination(input, input.bindingId ? undefined : context);
-            if (input.replyMode !== "manual" && (input.bindingId || route.codexThreadId)) return (0, _gbot_js__rspack_import_1.yF)(()=>(0, _managed_js__rspack_import_0.Bb)("sendToGrok", {
-                    grokTarget: input.target,
-                    message: input.message,
-                    hop: input.hop,
-                    correlationId: input.correlationId,
-                    ...route,
-                    ...input.bindingId ? {
-                        bindingId: input.bindingId
-                    } : {},
-                    ...input.requestId ? {
-                        requestId: input.requestId
-                    } : {}
-                }, options(context)));
+            if (input.replyMode !== "manual" && (input.bindingId || route.codexThreadId)) {
+                if (input.replyTo !== undefined || input.clientNonce !== undefined || input.verify === true) {
+                    throw Error('Managed relay does not support replyTo, clientNonce, or verify; omit them or pass replyMode: "manual" for direct sends.');
+                }
+                return (0, _gbot_js__rspack_import_1.yF)(()=>(0, _managed_js__rspack_import_0.Bb)("sendToGrok", {
+                        grokTarget: input.target,
+                        message: input.message,
+                        hop: input.hop,
+                        correlationId: input.correlationId,
+                        ...route,
+                        ...input.bindingId ? {
+                            bindingId: input.bindingId
+                        } : {},
+                        ...input.requestId ? {
+                            requestId: input.requestId
+                        } : {}
+                    }, options(context)));
+            }
             if (input.replyMode === "auto") throw Error("Automatic reply delivery requires a native Codex source, codexThreadId or bindingId");
             const stamped = input.hop !== undefined || input.correlationId !== undefined ? (0, _codex_bridge_js__rspack_import_2.Mr)(input.message, (0, _codex_bridge_js__rspack_import_2.nq)(input)) : input.message;
             const message = (0, _sender_prefix_js__rspack_import_3.Xt)(stamped, {
                 threadId: route.codexThreadId,
                 cwd: route.expectedCwd
             });
-            const sent = await (0, _gbot_js__rspack_import_1.yF)(async ()=>(0, _gbot_js__rspack_import_1.LV)(await (0, _gbot_js__rspack_import_1.Vq)(), input.target, message));
+            const sent = await (0, _gbot_js__rspack_import_1.yF)(async ()=>(0, _gbot_js__rspack_import_1.LV)(await (0, _gbot_js__rspack_import_1.Vq)(), input.target, message, {
+                    ...input.clientNonce ? {
+                        clientNonce: input.clientNonce
+                    } : {},
+                    ...input.replyTo ? {
+                        replyToId: input.replyTo
+                    } : {},
+                    ...input.verify ? {
+                        verify: true
+                    } : {}
+                }));
             return {
                 result: sent.result,
                 target: (0, _gbot_js__rspack_import_1.rW)(sent.target),
                 delivery: sent.delivery === "accepted" ? "accepted" : "unknown",
+                ...typeof sent.clientNonce === "string" ? {
+                    clientNonce: sent.clientNonce
+                } : {},
+                ...input.replyTo ? {
+                    replyTo: input.replyTo
+                } : {},
                 ...sent.delivery === "accepted" && typeof sent.messageId === "string" ? {
                     messageId: sent.messageId
                 } : {},
@@ -12429,12 +12729,124 @@ var __webpack_modules__ = {
             xD: bridgeStartSchema
         });
     },
+    "./src/core/wait-routes.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        var zod__rspack_import_2 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _gbot_js__rspack_import_0 = __webpack_require__("./src/gbot.ts");
+        var _cli_shared_js__rspack_import_1 = __webpack_require__("./src/cli/_shared.ts");
+        const waitBaseFields = {
+            after: zod__rspack_import_2.YjP().min(1).max(1024).optional(),
+            clientNonce: zod__rspack_import_2.YjP().trim().min(1).max(128).optional(),
+            intervalMs: zod__rspack_import_2.aig().int().min(50).max(30000).default(1500),
+            limit: zod__rspack_import_2.aig().int().min(1).max(200).default(40),
+            target: zod__rspack_import_2.YjP().min(1),
+            timeoutMs: zod__rspack_import_2.aig().int().min(1).max(600000).default(60000)
+        };
+        const waitMcpInputSchema = zod__rspack_import_2.Ikc(waitBaseFields).strict().refine((input)=>input.after === undefined || input.clientNonce === undefined, 'Specify either after or clientNonce, not both');
+        const waitOutcomeSchema = zod__rspack_import_2.Ikc({
+            approval: zod__rspack_import_2.g1P(zod__rspack_import_2.YjP(), zod__rspack_import_2.Pq9()).optional(),
+            cursor: zod__rspack_import_2.YjP().max(1024),
+            elapsedMs: zod__rspack_import_2.aig().int().min(0),
+            entries: zod__rspack_import_2.YOg(_gbot_js__rspack_import_0.Oo).optional(),
+            exitCode: zod__rspack_import_2.aig().int().min(0).max(1),
+            lastError: zod__rspack_import_2.YjP().optional(),
+            message: zod__rspack_import_2.YjP(),
+            polls: zod__rspack_import_2.aig().int().min(0),
+            reply: _gbot_js__rspack_import_0.Oo.optional(),
+            status: zod__rspack_import_2.k5n([
+                'replied',
+                'needs-approval',
+                'timeout',
+                'gap-reset',
+                'aborted'
+            ]),
+            target: _gbot_js__rspack_import_0.tX
+        }).strict();
+        const waitCliResultSchema = zod__rspack_import_2.KCZ([
+            waitOutcomeSchema,
+            _cli_shared_js__rspack_import_1.R9
+        ]);
+        function toWaitOutcome(raw) {
+            const status = raw.status === 'replied' || raw.status === 'needs-approval' || raw.status === 'timeout' || raw.status === 'gap-reset' || raw.status === 'aborted' ? raw.status : 'timeout';
+            const target = (0, _gbot_js__rspack_import_0.rW)(raw.target);
+            const boundedEntries = Array.isArray(raw.entries) && raw.entries.length > 0 ? (0, _gbot_js__rspack_import_0.xw)({
+                entries: raw.entries
+            }) : undefined;
+            const boundedReply = boundedEntries?.at(-1) ?? (raw.reply ? (0, _gbot_js__rspack_import_0.xw)({
+                entries: [
+                    raw.reply
+                ]
+            })[0] : undefined);
+            const exitCode = status === 'replied' ? 0 : 1;
+            let message;
+            if (status === 'replied') {
+                message = `Reply received from ${target.kind} ${target.name} (${target.id})${boundedReply?.id ? ` [${boundedReply.id}]` : ''} in ${raw.elapsedMs}ms (${raw.polls} poll${raw.polls === 1 ? '' : 's'}).`;
+            } else if (status === 'needs-approval') {
+                const reqId = typeof raw.approval?.requestId === 'string' ? raw.approval.requestId : '';
+                const entryId = typeof raw.approval?.entryId === 'string' ? raw.approval.entryId : '';
+                message = `Approval required from ${target.kind} ${target.name} (${target.id})${entryId ? ` entry ${entryId}` : ''}${reqId ? ` request ${reqId}` : ''}; inspect with gbot approvals list / gbot_grok_approvals.`;
+            } else if (status === 'gap-reset') {
+                message = `Cursor no longer in latest window for ${target.kind} ${target.name} (${target.id}); read gbot thread to resync (current cursor: ${raw.cursor || '(empty)'}).`;
+            } else if (status === 'aborted') {
+                message = `Wait cancelled for ${target.kind} ${target.name} (${target.id}) after ${raw.elapsedMs}ms.`;
+            } else {
+                message = `Timed out waiting for reply from ${target.kind} ${target.name} (${target.id}) after ${raw.elapsedMs}ms (${raw.polls} poll${raw.polls === 1 ? '' : 's'})${raw.lastError ? `; last error: ${raw.lastError}` : ''}.`;
+            }
+            return {
+                status,
+                exitCode,
+                target,
+                cursor: raw.cursor.slice(0, 1024),
+                polls: raw.polls,
+                elapsedMs: Math.max(0, Math.trunc(raw.elapsedMs)),
+                ...boundedReply ? {
+                    reply: boundedReply
+                } : {},
+                ...boundedEntries ? {
+                    entries: boundedEntries
+                } : {},
+                ...raw.approval ? {
+                    approval: raw.approval
+                } : {},
+                ...raw.lastError ? {
+                    lastError: raw.lastError
+                } : {},
+                message
+            };
+        }
+        function formatWaitText(out, { full = false } = {}) {
+            if (out.status === 'replied' && out.reply) {
+                const text = full || out.reply.text.length <= 400 ? out.reply.text : `${out.reply.text.slice(0, 400)}… [+${out.reply.text.length - 400} chars; --full or --json for complete text]`;
+                return `${out.message}\n\n${text}\n\ncursor: ${out.cursor}`;
+            }
+            return `${out.message}${out.cursor ? `\ncursor: ${out.cursor}` : ''}`;
+        }
+        async function waitOperation(input, signal) {
+            const raw = await (0, _gbot_js__rspack_import_0.yF)(async ()=>(0, _gbot_js__rspack_import_0.Lb)(await (0, _gbot_js__rspack_import_0.Vq)({
+                    signal
+                }), input.target, {
+                    after: input.after,
+                    clientNonce: input.clientNonce,
+                    intervalMs: input.intervalMs,
+                    limit: input.limit,
+                    signal,
+                    timeoutMs: input.timeoutMs
+                }));
+            return toWaitOutcome(raw);
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            $X: ()=>waitOperation,
+            qW: ()=>formatWaitText
+        }, {
+            dN: waitOutcomeSchema,
+            nA: waitMcpInputSchema
+        });
+    },
     "./src/gbot.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         var zod__rspack_import_3 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
         var _core_gateway_js__rspack_import_0 = __webpack_require__("./src/core/gateway.js");
         var _core_transcript_js__rspack_import_2 = __webpack_require__("./src/core/transcript.js");
         var _core_url_policy_js__rspack_import_1 = __webpack_require__("./src/core/url-policy.js");
-        const withRedactedErrors = async (run)=>{
+        const withRedactedErrors1 = async (run)=>{
             try {
                 return await run();
             } catch (error) {
@@ -12524,14 +12936,18 @@ var __webpack_modules__ = {
         };
         __webpack_require__.d(__webpack_exports__, {
             LV: ()=>_core_gateway_js__rspack_import_0.LV,
+            Lb: ()=>_core_gateway_js__rspack_import_0.Lb,
             N3: ()=>_core_transcript_js__rspack_import_2.N3,
             Vq: ()=>_core_gateway_js__rspack_import_0.Vq,
-            bA: ()=>_core_gateway_js__rspack_import_0.bA
+            bA: ()=>_core_gateway_js__rspack_import_0.bA,
+            fG: ()=>_core_gateway_js__rspack_import_0.fG,
+            vc: ()=>_core_gateway_js__rspack_import_0.vc
         }, {
             Oo: entrySchema,
             rW: summarizeTarget,
+            tX: targetSchema,
             xw: transcriptEntries1,
-            yF: withRedactedErrors
+            yF: withRedactedErrors1
         });
     },
     "./src/mcp/grok-bot/tools/chatgpt_desktop_list_hosts.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
@@ -13488,6 +13904,77 @@ var __webpack_modules__ = {
             "default": __rspack_default_export
         });
     },
+    "./src/mcp/grok-bot/tools/gbot_bots_list.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
+        var _agent_bundle_runtime__rspack_import_6 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var agent_bundle_routes__rspack_import_1 = __webpack_require__("./node_modules/agent-bundle/dist/routes.js");
+        var zod__rspack_import_4 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _cli_shared_js__rspack_import_2 = __webpack_require__("./src/cli/_shared.ts");
+        var _core_format_js__rspack_import_5 = __webpack_require__("./src/core/format.js");
+        var _gbot_js__rspack_import_3 = __webpack_require__("./src/gbot.ts");
+        const inputSchema = zod__rspack_import_4.Ikc({
+            kind: zod__rspack_import_4.k5n([
+                'all',
+                'bot',
+                'group'
+            ]).default('all')
+        }).strict();
+        const resultSchema = zod__rspack_import_4.Ikc({
+            count: zod__rspack_import_4.aig().int().min(0),
+            items: zod__rspack_import_4.YOg(_cli_shared_js__rspack_import_2.t_)
+        }).strict();
+        const __rspack_default_export = (0, agent_bundle_routes__rspack_import_1.uO)({
+            excludeClients: [
+                'grok bot',
+                'grokbot',
+                'grok-bot'
+            ],
+            annotations: {
+                readOnlyHint: true
+            },
+            title: 'List Grok Bot bots and groups',
+            description: 'List available Grok Bot bots and groups from the live gateway, including id, name, kind, harness, and group members.',
+            inputSchema,
+            resultSchema,
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    kind: {
+                        default: 'all',
+                        description: 'Filter by record kind: all (default), bot, or group.',
+                        enum: [
+                            'all',
+                            'bot',
+                            'group'
+                        ],
+                        type: 'string'
+                    }
+                },
+                type: 'object'
+            }
+        }, async ({ kind })=>{
+            const all = await (0, _gbot_js__rspack_import_3.yF)(async ()=>(0, _gbot_js__rspack_import_3.vc)(await (0, _gbot_js__rspack_import_3.Vq)()));
+            const rows = kind === 'all' ? all : all.filter((rec)=>kind === 'group' ? Boolean(rec.isGroup) : !rec.isGroup);
+            const items = rows.map(_core_format_js__rspack_import_5.eh);
+            const value = {
+                count: items.length,
+                items
+            };
+            const text = rows.length === 0 ? `No ${kind === 'all' ? 'bots or groups' : `${kind}s`}.` : rows.map((rec)=>(0, _core_format_js__rspack_import_5.bM)(rec, all)).join('\n\n');
+            return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_6.g.Result, {
+                value: value,
+                children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_6.g.Text, {
+                    children: text
+                })
+            });
+        });
+        __webpack_require__.d(__webpack_exports__, {}, {
+            "default": __rspack_default_export,
+            inputSchema: inputSchema,
+            resultSchema: resultSchema
+        });
+    },
     "./src/mcp/grok-bot/tools/gbot_bridge_start.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         __webpack_require__.r(__webpack_exports__);
         var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
@@ -13708,6 +14195,57 @@ var __webpack_modules__ = {
             "default": __rspack_default_export
         });
     },
+    "./src/mcp/grok-bot/tools/gbot_doctor.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
+        var _agent_bundle_runtime__rspack_import_5 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var agent_bundle_routes__rspack_import_1 = __webpack_require__("./node_modules/agent-bundle/dist/routes.js");
+        var zod__rspack_import_4 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _core_doctor_routes_js__rspack_import_2 = __webpack_require__("./src/core/doctor-routes.ts");
+        var _gbot_js__rspack_import_3 = __webpack_require__("./src/gbot.ts");
+        const inputSchema = zod__rspack_import_4.Ikc({
+            probe: zod__rspack_import_4.zMY().default(false)
+        }).strict();
+        const __rspack_default_export = (0, agent_bundle_routes__rspack_import_1.uO)({
+            excludeClients: [
+                'grok bot',
+                'grokbot',
+                'grok-bot'
+            ],
+            annotations: {
+                readOnlyHint: true
+            },
+            title: 'Diagnose Grok Bot auth and gateway',
+            description: "Inspect Grok Bot auth sources, descriptor state, and optional read-only live gateway health/roster probe (never sends messages).",
+            inputSchema,
+            resultSchema: _core_doctor_routes_js__rspack_import_2.cd,
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    probe: {
+                        default: false,
+                        description: 'Run a read-only live gateway /health and listAgents probe.',
+                        type: 'boolean'
+                    }
+                },
+                type: 'object'
+            }
+        }, async ({ probe })=>{
+            const value = await (0, _gbot_js__rspack_import_3.yF)(()=>(0, _core_doctor_routes_js__rspack_import_2.Y7)({
+                    probe
+                }));
+            return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Result, {
+                value: value,
+                children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Text, {
+                    children: (0, _core_doctor_routes_js__rspack_import_2.Vl)(value)
+                })
+            });
+        });
+        __webpack_require__.d(__webpack_exports__, {}, {
+            "default": __rspack_default_export,
+            inputSchema: inputSchema
+        });
+    },
     "./src/mcp/grok-bot/tools/gbot_grok_approvals.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         __webpack_require__.r(__webpack_exports__);
         var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
@@ -13846,6 +14384,18 @@ var __webpack_modules__ = {
                     correlationId: {
                         type: 'string'
                     },
+                    clientNonce: {
+                        type: 'string',
+                        description: 'Caller-supplied idempotency nonce (reused only on explicit retry; never auto-resent; manual/direct sends only).'
+                    },
+                    replyTo: {
+                        type: 'string',
+                        description: 'Prior message id this send replies to (manual/direct sends only).'
+                    },
+                    verify: {
+                        type: 'boolean',
+                        description: 'Verify uncertain delivery against server send status or thread tail using clientNonce without resending (manual/direct sends only).'
+                    },
                     target: {
                         type: 'string'
                     },
@@ -13902,10 +14452,13 @@ var __webpack_modules__ = {
         var _gbot_js__rspack_import_2 = __webpack_require__("./src/gbot.ts");
         const inputSchema = zod__rspack_import_3.Ikc({
             after: zod__rspack_import_3.YjP().min(1).max(1024).optional(),
+            beforeSeq: zod__rspack_import_3.aig().int().min(0).optional(),
+            cursor: zod__rspack_import_3.YjP().min(1).max(1024).optional(),
             limit: zod__rspack_import_3.aig().int().min(1).max(200).default(40),
             full: zod__rspack_import_3.zMY().default(false),
+            root: zod__rspack_import_3.YjP().min(1).max(256).optional(),
             target: zod__rspack_import_3.YjP().min(1)
-        });
+        }).strict().refine((input)=>input.after === undefined || input.cursor === undefined, 'Specify either after or cursor, not both').refine((input)=>input.root === undefined || input.after === undefined && input.cursor === undefined && input.beforeSeq === undefined, 'root cannot be combined with after, cursor, or beforeSeq').refine((input)=>input.beforeSeq === undefined || input.after === undefined && input.cursor === undefined, 'beforeSeq cannot be combined with after or cursor');
         const __rspack_default_export = (0, agent_bundle_routes__rspack_import_1.uO)({
             excludeClients: [
                 'grok bot',
@@ -13915,12 +14468,20 @@ var __webpack_modules__ = {
             annotations: {
                 readOnlyHint: true
             },
-            description: 'Read a bounded Grok Bot thread tail. Returns a small receipt by default; pass the last cursor as after for an exclusive client-side delta, or full:true to include bounded entry text.',
+            description: 'Read a bounded Grok Bot thread tail, older page (beforeSeq), or rooted thread (root). Returns a small receipt by default; pass the last cursor as after/cursor for an exclusive client-side delta, or full:true to include bounded entry text.',
             inputJsonSchema: {
                 additionalProperties: false,
                 properties: {
                     after: {
                         description: 'Opaque cursor from the previous call. Returns entries strictly after it; an unknown cursor resets with a bounded snapshot.',
+                        type: 'string'
+                    },
+                    beforeSeq: {
+                        description: 'Backward history pagination sequence cursor from a prior response nextBeforeSeq. Returns older entries before this sequence.',
+                        type: 'number'
+                    },
+                    cursor: {
+                        description: 'Alias for after (opaque entry id from the previous call). Cannot be combined with after, beforeSeq, or root.',
                         type: 'string'
                     },
                     limit: {
@@ -13932,6 +14493,10 @@ var __webpack_modules__ = {
                         default: false,
                         description: 'Return entries with text up to bounded budgets (20k chars per entry, 200k total). Every entry reports truncated/fullLength; read any remainder with `gbot thread --full` / `--json` on the machine.',
                         type: 'boolean'
+                    },
+                    root: {
+                        description: 'Read one rooted thread by root message id. Cannot be combined with after, cursor, or beforeSeq.',
+                        type: 'string'
                     },
                     target: {
                         description: 'Bot or group name or id, for example "General".',
@@ -13949,23 +14514,64 @@ var __webpack_modules__ = {
                 entries: zod__rspack_import_3.YOg(_gbot_js__rspack_import_2.Oo).optional(),
                 entryCount: zod__rspack_import_3.aig().int().min(0).max(200),
                 gapReset: zod__rspack_import_3.zMY(),
+                nextBeforeSeq: zod__rspack_import_3.aig().int().min(0).optional(),
                 summary: zod__rspack_import_3.YjP().max(256)
             }),
             title: 'Read a Grok Bot thread'
-        }, async ({ after, limit, target, full })=>{
-            const tail = await (0, _gbot_js__rspack_import_2.yF)(async ()=>(0, _gbot_js__rspack_import_2.bA)(await (0, _gbot_js__rspack_import_2.Vq)(), target, limit));
+        }, async ({ after, beforeSeq, cursor, limit, target, full, root })=>{
+            const effectiveAfter = after ?? cursor;
+            if (root !== undefined) {
+                const rooted = await (0, _gbot_js__rspack_import_2.yF)(async ()=>(0, _gbot_js__rspack_import_2.fG)(await (0, _gbot_js__rspack_import_2.Vq)(), target, root));
+                const delta = (0, _gbot_js__rspack_import_2.N3)(rooted.thread, {
+                    limit
+                });
+                const entries = (0, _gbot_js__rspack_import_2.xw)({
+                    entries: delta.entries
+                });
+                const summary = `${delta.entryCount} entries`;
+                const receipt = {
+                    cursor: delta.cursor,
+                    entryCount: delta.entryCount,
+                    gapReset: delta.gapReset,
+                    summary
+                };
+                if (!full) {
+                    return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_4.g.Result, {
+                        value: receipt,
+                        children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_4.g.Text, {
+                            children: summary
+                        })
+                    });
+                }
+                return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_4.g.Result, {
+                    value: {
+                        ...receipt,
+                        entries
+                    },
+                    children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_4.g.Text, {
+                        children: summary
+                    })
+                });
+            }
+            const tail = await (0, _gbot_js__rspack_import_2.yF)(async ()=>(0, _gbot_js__rspack_import_2.bA)(await (0, _gbot_js__rspack_import_2.Vq)(), target, limit, beforeSeq !== undefined ? {
+                    beforeSeq
+                } : undefined));
             const delta = (0, _gbot_js__rspack_import_2.N3)(tail.transcript, {
-                after,
+                after: effectiveAfter,
                 limit
             });
             const entries = (0, _gbot_js__rspack_import_2.xw)({
                 entries: delta.entries
             });
-            const summary = delta.gapReset ? `${delta.entryCount} entries; gap reset` : after === undefined ? `${delta.entryCount} entries` : `${delta.entryCount} new`;
+            const nextBeforeSeq = typeof tail.transcript?.nextBeforeSeq === 'number' && Number.isInteger(tail.transcript.nextBeforeSeq) && tail.transcript.nextBeforeSeq > 0 ? tail.transcript.nextBeforeSeq : undefined;
+            const summary = delta.gapReset ? `${delta.entryCount} entries; gap reset` : effectiveAfter === undefined ? `${delta.entryCount} entries` : `${delta.entryCount} new`;
             const receipt = {
                 cursor: delta.cursor,
                 entryCount: delta.entryCount,
                 gapReset: delta.gapReset,
+                ...nextBeforeSeq !== undefined ? {
+                    nextBeforeSeq
+                } : {},
                 summary
             };
             if (!full) {
@@ -13990,6 +14596,81 @@ var __webpack_modules__ = {
         __webpack_require__.d(__webpack_exports__, {}, {
             "default": __rspack_default_export,
             inputSchema: inputSchema
+        });
+    },
+    "./src/mcp/grok-bot/tools/gbot_wait.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
+        var _agent_bundle_runtime__rspack_import_3 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
+        var _agent_bundle_runtime__rspack_import_4 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var agent_bundle_routes__rspack_import_1 = __webpack_require__("./node_modules/agent-bundle/dist/routes.js");
+        var _core_wait_routes_js__rspack_import_2 = __webpack_require__("./src/core/wait-routes.ts");
+        const __rspack_default_export = (0, agent_bundle_routes__rspack_import_1.uO)({
+            excludeClients: [
+                'grok bot',
+                'grokbot',
+                'grok-bot'
+            ],
+            annotations: {
+                readOnlyHint: true
+            },
+            title: 'Wait for a Grok Bot reply',
+            description: 'Wait for a reply in a Grok Bot bot or group thread using read-only bounded polling. Pass after (cursor) or clientNonce from gbot_send to avoid missing fast replies; returns replied, needs-approval, timeout, gap-reset, or aborted.',
+            inputSchema: _core_wait_routes_js__rspack_import_2.nA,
+            resultSchema: _core_wait_routes_js__rspack_import_2.dN,
+            render: {
+                maxElapsedMs: 660000
+            },
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    after: {
+                        description: 'Wait for a reply strictly after this entry id / cursor.',
+                        type: 'string'
+                    },
+                    clientNonce: {
+                        description: 'Wait for a reply after the sent user message carrying this clientNonce.',
+                        type: 'string'
+                    },
+                    intervalMs: {
+                        default: 1500,
+                        description: 'Polling interval in milliseconds (50-30000).',
+                        type: 'number'
+                    },
+                    limit: {
+                        default: 40,
+                        description: 'Trailing entries inspected per poll (1-200).',
+                        type: 'number'
+                    },
+                    target: {
+                        description: 'Bot or group name or id, for example "General".',
+                        type: 'string'
+                    },
+                    timeoutMs: {
+                        default: 60000,
+                        description: 'Bounded wait timeout in milliseconds (1-600000).',
+                        type: 'number'
+                    }
+                },
+                required: [
+                    'target'
+                ],
+                type: 'object'
+            }
+        }, async (input)=>{
+            const context = await (0, _agent_bundle_runtime__rspack_import_3.MA)();
+            const out = await (0, _core_wait_routes_js__rspack_import_2.$X)(input, context.signal);
+            return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_4.g.Result, {
+                value: out,
+                children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_4.g.Text, {
+                    children: (0, _core_wait_routes_js__rspack_import_2.qW)(out)
+                })
+            });
+        });
+        __webpack_require__.d(__webpack_exports__, {
+            inputSchema: ()=>_core_wait_routes_js__rspack_import_2.nA
+        }, {
+            "default": __rspack_default_export
         });
     },
     "node:async_hooks" (module) {
@@ -24759,8 +25440,8 @@ var __webpack_modules__ = {
             };
             return env;
         }
-        function hasGrokBotGatewaySession1({ platform = process.platform, home = homedir(), env = process.env, appData } = {}) {
-            return SUPPORTED_PLATFORMS.has(platform) && existsSync(grokBotGatewayDescriptorPath(home, platform, sessionEnv({
+        function hasGrokBotGatewaySession({ platform = process.platform, home = (0, node_os__rspack_import_3.homedir)(), env = process.env, appData } = {}) {
+            return SUPPORTED_PLATFORMS.has(platform) && (0, node_fs__rspack_import_2.existsSync)(grokBotGatewayDescriptorPath(home, platform, sessionEnv({
                 env,
                 appData
             })));
@@ -24808,7 +25489,7 @@ var __webpack_modules__ = {
                 appData
             })) ?? (platform === "darwin" ? macAppBundleVersion(home) : null);
         }
-        function hasGrokBotAppCredentials1(options = {}) {
+        function hasGrokBotAppCredentials(options = {}) {
             try {
                 const active = activeAppAccount(options)?.account;
                 return typeof active?.["cursor-access-token"] === "string" && Boolean(active["cursor-access-token"]);
@@ -25032,7 +25713,7 @@ var __webpack_modules__ = {
         function readDescriptorMetadata(path) {
             let wrapped;
             try {
-                wrapped = JSON.parse(readFileSync(path, "utf8"));
+                wrapped = JSON.parse((0, node_fs__rspack_import_2.readFileSync)(path, "utf8"));
             } catch  {
                 return {};
             }
@@ -25067,10 +25748,10 @@ var __webpack_modules__ = {
                     hint: descriptorErrorHint("UNSUPPORTED_PLATFORM")
                 };
             }
-            const home = options.home ?? homedir();
+            const home = options.home ?? (0, node_os__rspack_import_3.homedir)();
             const effectiveEnv = sessionEnv(options);
-            const path = join(grokBotAppDataPath(home, platform, effectiveEnv), "sand-secrets.json");
-            if (!existsSync(path)) {
+            const path = (0, node_path__rspack_import_4.join)(grokBotAppDataPath(home, platform, effectiveEnv), "sand-secrets.json");
+            if (!(0, node_fs__rspack_import_2.existsSync)(path)) {
                 return {
                     present: false,
                     usable: false,
@@ -25081,7 +25762,7 @@ var __webpack_modules__ = {
             }
             let stored;
             try {
-                stored = JSON.parse(readFileSync(path, "utf8"));
+                stored = JSON.parse((0, node_fs__rspack_import_2.readFileSync)(path, "utf8"));
             } catch (error) {
                 return {
                     present: true,
@@ -25154,10 +25835,10 @@ var __webpack_modules__ = {
                     hint: descriptorErrorHint("UNSUPPORTED_PLATFORM")
                 };
             }
-            const home = options.home ?? homedir();
+            const home = options.home ?? (0, node_os__rspack_import_3.homedir)();
             const effectiveEnv = sessionEnv(options);
             const path = grokBotGatewayDescriptorPath(home, platform, effectiveEnv);
-            if (!existsSync(path)) {
+            if (!(0, node_fs__rspack_import_2.existsSync)(path)) {
                 return {
                     present: false,
                     usable: false,
@@ -25209,9 +25890,12 @@ var __webpack_modules__ = {
             B3: ()=>grokBotActiveAccountKey,
             R1: ()=>descriptorErrorHint,
             Z2: ()=>loadGrokBotGatewaySession,
-            _T: ()=>hasGrokBotAppCredentials1,
+            ZN: ()=>hasGrokBotGatewaySession,
+            _T: ()=>hasGrokBotAppCredentials,
             dQ: ()=>grokBotGatewayDescriptorPath,
-            gF: ()=>loadGrokBotAppCredentials
+            gF: ()=>loadGrokBotAppCredentials,
+            hd: ()=>inspectGrokBotGatewaySession,
+            kA: ()=>inspectGrokBotAppCredentials
         });
     },
     "./src/core/claude-channel.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
@@ -27913,6 +28597,87 @@ var __webpack_modules__ = {
             hA: TEMP_THREAD_ID_PREFIX
         });
     },
+    "./src/core/commands.js" (__unused_rspack___webpack_module__, __unused_rspack___webpack_exports__, __webpack_require__) {
+        var _store_js__rspack_import_0 = __webpack_require__("./src/core/store.js");
+        var _gateway_js__rspack_import_1 = __webpack_require__("./src/core/gateway.js");
+        function chooseBackend(opts) {
+            const forceFiles = Boolean(opts.root) || opts.files;
+            const forceGw = Boolean(opts.gateway);
+            if (forceGw && forceFiles) {
+                throw new files.StoreError("Use --dir/--files or --gateway, not both.");
+            }
+            if (forceGw) return "gateway";
+            if (forceFiles) {
+                if (opts.requiresGateway) {
+                    throw new files.StoreError("This command requires the live gateway (cannot use --files/--dir).");
+                }
+                return "files";
+            }
+            if (opts.requiresGateway || gw.hasGatewayAuth()) return "gateway";
+            return "files";
+        }
+        async function openBackend1(opts) {
+            const kind = chooseBackend(opts);
+            if (kind === "gateway") {
+                const session = await gw.connectGateway();
+                return {
+                    kind,
+                    session,
+                    list: ()=>gw.listAgents(session),
+                    resolve: (ref)=>gw.resolveRef(session, ref),
+                    createAgent: (input)=>gw.createAgent(session, input),
+                    updateAgent: (ref, patch)=>gw.updateAgent(session, ref, patch),
+                    deleteAgent: (ref)=>gw.deleteAgent(session, ref),
+                    createGroup: (input)=>gw.createGroup(session, input),
+                    setGroupMembers: (group, members)=>gw.setGroupMembers(session, group, members),
+                    addGroupMember: (group, bot)=>gw.addGroupMember(session, group, bot),
+                    removeGroupMember: (group, bot)=>gw.removeGroupMember(session, group, bot),
+                    send: (ref, prompt, extra)=>gw.sendPrompt(session, ref, prompt, extra),
+                    transcript: (ref, limit, options)=>gw.getTranscriptTail(session, ref, limit, options),
+                    thread: (ref, rootId, options)=>gw.getThread(session, ref, rootId, options),
+                    wait: (ref, options)=>gw.waitForReply(session, ref, options),
+                    skills: ()=>gw.listSkills(session),
+                    addSkill: (markdown)=>gw.addSkill(session, markdown),
+                    removeSkill: (skillRef)=>gw.removeSkill(session, skillRef)
+                };
+            }
+            const root = files.resolveAgentsRoot(opts.root);
+            return {
+                kind,
+                root,
+                list: async ()=>files.listRecords(root),
+                resolve: async (ref)=>files.resolveRef(root, ref),
+                createAgent: async (input)=>files.createAgent(root, input),
+                updateAgent: async (ref, patch)=>files.updateAgent(root, ref, patch),
+                deleteAgent: async (ref)=>files.deleteAgent(root, ref),
+                createGroup: async (input)=>files.createGroup(root, input),
+                setGroupMembers: async (group, members)=>files.setGroupMembers(root, group, members),
+                addGroupMember: async (group, bot)=>files.addGroupMember(root, group, bot),
+                removeGroupMember: async (group, bot)=>files.removeGroupMember(root, group, bot),
+                send: async ()=>{
+                    throw new files.StoreError("send requires the live gateway");
+                },
+                transcript: async ()=>{
+                    throw new files.StoreError("thread requires the live gateway");
+                },
+                thread: async ()=>{
+                    throw new files.StoreError("thread requires the live gateway");
+                },
+                wait: async ()=>{
+                    throw new files.StoreError("wait requires the live gateway");
+                },
+                skills: async ()=>{
+                    throw new files.StoreError("skills requires the live gateway");
+                },
+                addSkill: async ()=>{
+                    throw new files.StoreError("skills requires the live gateway");
+                },
+                removeSkill: async ()=>{
+                    throw new files.StoreError("skills requires the live gateway");
+                }
+            };
+        }
+    },
     "./src/core/desktop-shim.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
         var node_child_process__rspack_import_0 = __webpack_require__("node:child_process");
         var node_fs__rspack_import_1 = __webpack_require__("node:fs");
@@ -28526,6 +29291,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         }
         __webpack_require__.d(__webpack_exports__, {
             Ks: ()=>describeDelivery,
+            bM: ()=>formatRecord,
+            eh: ()=>summarize,
             nz: ()=>formatCodexThread
         });
     },
@@ -28536,6 +29303,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         var _store_js__rspack_import_3 = __webpack_require__("./src/core/store.js");
         var _url_policy_js__rspack_import_4 = __webpack_require__("./src/core/url-policy.js");
         var _grok_approvals_js__rspack_import_5 = __webpack_require__("./src/core/grok-approvals.js");
+        var _transcript_js__rspack_import_6 = __webpack_require__("./src/core/transcript.js");
         class GatewayError extends Error {
             constructor(message, { status, method, code, reason, hint } = {}){
                 super(message);
@@ -28682,7 +29450,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
         }
         function hasGatewayAuth() {
-            return Boolean(gatewayOverride() || accessTokenFromEnv() || hasGrokBotGatewaySession() || hasGrokBotAppCredentials());
+            return Boolean(gatewayOverride() || accessTokenFromEnv() || (0, _app_session_js__rspack_import_2.ZN)() || (0, _app_session_js__rspack_import_2._T)());
         }
         async function readTextCapped(res, maxBytes) {
             if (!res.body || typeof res.body.getReader !== "function") {
@@ -29848,28 +30616,209 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found"
             };
         }
-        async function getTranscriptTail(session, ref, limit = 40) {
-            const rec = await resolveRef(session, ref);
+        async function getTranscriptTail(session, ref, limit = 40, options = {}) {
+            const rec = await resolveRef(session, ref, {
+                signal: options?.signal
+            });
             const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-            const data = await gatewayCall(session, "getAgentTranscriptTail", {
+            const body = {
                 id: rec.id,
                 limit: bounded
+            };
+            if (options && options.beforeSeq !== undefined && options.beforeSeq !== null) {
+                const seq = Number(options.beforeSeq);
+                if (!Number.isInteger(seq) || seq < 0) {
+                    throw new GatewayError("beforeSeq must be a non-negative integer.");
+                }
+                body.beforeSeq = seq;
+            }
+            const data = await gatewayCall(session, "getAgentTranscriptTail", body, {
+                signal: options?.signal
             });
             return {
                 target: rec,
                 transcript: data
             };
         }
-        async function getThread(session, ref, rootId) {
-            const rec = await resolveRef(session, ref);
+        async function getThread(session, ref, rootId, options = {}) {
+            const rec = await resolveRef(session, ref, {
+                signal: options?.signal
+            });
             const data = await gatewayCall(session, "getAgentThread", {
                 id: rec.id,
                 rootId
+            }, {
+                signal: options?.signal
             });
             return {
                 target: rec,
                 thread: data
             };
+        }
+        const WAIT_DEFAULT_TIMEOUT_MS = 60000;
+        const WAIT_MAX_TIMEOUT_MS = 600000;
+        const WAIT_DEFAULT_INTERVAL_MS = 1500;
+        const WAIT_MIN_INTERVAL_MS = 50;
+        const WAIT_MAX_INTERVAL_MS = 30000;
+        function lastEntryId(entries, fallback = "") {
+            for(let i = entries.length - 1; i >= 0; i -= 1){
+                const id = (0, _transcript_js__rspack_import_6.p2)(entries[i]);
+                if (id) return id;
+            }
+            return fallback;
+        }
+        function isBotReplyEntry(entry) {
+            if (!entry || typeof entry !== "object") return false;
+            if (entry.role === "user" || entry.kind === "user-message") return false;
+            if ((0, _grok_approvals_js__rspack_import_5.Ny)(entry)) return false;
+            if (entry.kind === "send-message") {
+                const type = entry.message && typeof entry.message === "object" ? entry.message.type : undefined;
+                if (type === "auto-review-approval" || type === "local-tool-permission") return false;
+                return true;
+            }
+            if (entry.role === "assistant" || entry.role === "bot" || entry.role === "agent") return true;
+            if (entry.kind === "assistant-message") return true;
+            return false;
+        }
+        async function waitForReply(session, ref, options = {}) {
+            const { after, clientNonce, timeoutMs = WAIT_DEFAULT_TIMEOUT_MS, intervalMs = WAIT_DEFAULT_INTERVAL_MS, limit = 40, signal } = options;
+            if (after !== undefined && clientNonce !== undefined) {
+                throw new GatewayError("Specify either after or clientNonce, not both.");
+            }
+            const boundedTimeoutMs = Math.min(Math.max(Math.trunc(Number(timeoutMs) || WAIT_DEFAULT_TIMEOUT_MS), 1), WAIT_MAX_TIMEOUT_MS);
+            const boundedIntervalMs = Math.min(Math.max(Math.trunc(Number(intervalMs) || WAIT_DEFAULT_INTERVAL_MS), WAIT_MIN_INTERVAL_MS), WAIT_MAX_INTERVAL_MS);
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 40), 1), 200);
+            assertGatewayActive(signal);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            const startedAt = Date.now();
+            const deadline = startedAt + boundedTimeoutMs;
+            let polls = 0;
+            let lastCursor = typeof after === "string" ? after : "";
+            let baselineCaptured = after !== undefined || clientNonce !== undefined;
+            let baselineCursor = typeof after === "string" ? after : "";
+            let lastError;
+            for(;;){
+                if (signal?.aborted) {
+                    return {
+                        status: "aborted",
+                        target,
+                        cursor: lastCursor,
+                        polls,
+                        elapsedMs: Date.now() - startedAt
+                    };
+                }
+                polls += 1;
+                try {
+                    const data = await gatewayCall(session, "getAgentTranscriptTail", {
+                        id: target.id,
+                        limit: boundedLimit
+                    }, {
+                        signal
+                    });
+                    const entries = Array.isArray(data?.entries) ? data.entries : [];
+                    lastCursor = lastEntryId(entries, lastCursor);
+                    lastError = undefined;
+                    let incoming = [];
+                    let nonceRequestId;
+                    if (after !== undefined) {
+                        const idx = entries.findIndex((entry)=>(0, _transcript_js__rspack_import_6.p2)(entry) === after);
+                        if (idx === -1) {
+                            return {
+                                status: "gap-reset",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt
+                            };
+                        }
+                        incoming = entries.slice(idx + 1);
+                    } else if (clientNonce !== undefined) {
+                        const idx = entries.findIndex((entry)=>entryMatchesNonce(entry, clientNonce));
+                        if (idx !== -1) {
+                            const anchor = entries[idx];
+                            if (typeof anchor?.requestId === "string" && anchor.requestId) {
+                                nonceRequestId = anchor.requestId;
+                            }
+                            incoming = entries.slice(idx + 1);
+                        }
+                    } else if (!baselineCaptured) {
+                        baselineCursor = lastEntryId(entries, "");
+                        baselineCaptured = true;
+                    } else if (baselineCursor === "") {
+                        incoming = entries;
+                    } else {
+                        const idx = entries.findIndex((entry)=>(0, _transcript_js__rspack_import_6.p2)(entry) === baselineCursor);
+                        if (idx === -1) {
+                            return {
+                                status: "gap-reset",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt
+                            };
+                        }
+                        incoming = entries.slice(idx + 1);
+                    }
+                    if (incoming.length > 0) {
+                        let replies = incoming.filter(isBotReplyEntry);
+                        if (nonceRequestId && replies.some((entry)=>entry.requestId === nonceRequestId)) {
+                            replies = replies.filter((entry)=>entry.requestId === nonceRequestId);
+                        }
+                        if (replies.length > 0) {
+                            return {
+                                status: "replied",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt,
+                                reply: replies[replies.length - 1],
+                                entries: replies
+                            };
+                        }
+                        const approvals = incoming.map(_grok_approvals_js__rspack_import_5.Ny).filter(Boolean);
+                        if (approvals.length > 0) {
+                            return {
+                                status: "needs-approval",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt,
+                                approval: approvals[0]
+                            };
+                        }
+                    }
+                } catch (error) {
+                    if (signal?.aborted) {
+                        return {
+                            status: "aborted",
+                            target,
+                            cursor: lastCursor,
+                            polls,
+                            elapsedMs: Date.now() - startedAt
+                        };
+                    }
+                    if (error instanceof GatewayError && error.status != null && error.status >= 400 && error.status < 500 && error.status !== 429) {
+                        throw error;
+                    }
+                    lastError = (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error));
+                }
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    return {
+                        status: "timeout",
+                        target,
+                        cursor: lastCursor,
+                        polls,
+                        elapsedMs: Date.now() - startedAt,
+                        ...lastError ? {
+                            lastError
+                        } : {}
+                    };
+                }
+                await sleepWithSignal(Math.min(boundedIntervalMs, remaining), signal);
+            }
         }
         async function listGrokApprovals(session, ref) {
             const { target, transcript } = await getTranscriptTail(session, ref, 200);
@@ -29929,7 +30878,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     ok: false,
                     connected: false,
                     connectMs: Date.now() - connectStart,
-                    error: redactSecrets(error instanceof Error ? error.message : String(error)),
+                    error: (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error)),
                     ...error && typeof error === "object" && typeof error.code === "string" ? {
                         code: error.code
                     } : {},
@@ -29948,11 +30897,11 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const healthStart = Date.now();
             let health;
             try {
-                const base = assertAllowedCredentialUrl(session.gatewayUrl, {
+                const base = (0, _url_policy_js__rspack_import_4.Re)(session.gatewayUrl, {
                     kind: "gateway"
                 });
                 const headers = {
-                    ...requestHeaders(session)
+                    ...(0, _headers_js__rspack_import_1.A1)(session)
                 };
                 delete headers["content-type"];
                 const res = await fetch(`${base}/health`, {
@@ -29987,7 +30936,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 health = {
                     ok: false,
                     latencyMs: Date.now() - healthStart,
-                    error: redactSecrets(error instanceof Error ? error.message : String(error))
+                    error: (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error))
                 };
             }
             const listStart = Date.now();
@@ -30016,7 +30965,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 listResult = {
                     ok: false,
                     latencyMs: Date.now() - listStart,
-                    error: redactSecrets(error instanceof Error ? error.message : String(error)),
+                    error: (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error)),
                     ...error && typeof error === "object" && typeof error.code === "string" ? {
                         code: error.code
                     } : {},
@@ -30040,11 +30989,16 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
         }
         __webpack_require__.d(__webpack_exports__, {
+            B6: ()=>probeGateway,
             LV: ()=>sendPrompt,
+            Lb: ()=>waitForReply,
             MI: ()=>listGrokApprovals,
             OR: ()=>respondGrokApproval,
             Vq: ()=>connectGateway,
-            bA: ()=>getTranscriptTail
+            bA: ()=>getTranscriptTail,
+            fG: ()=>getThread,
+            nF: ()=>hasGatewayAuth,
+            vc: ()=>listAgents
         });
     },
     "./src/core/grok-approvals.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
@@ -30141,7 +31095,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 ...envHeaders || {}
             };
         }
-        function requestHeaders1(session) {
+        function requestHeaders(session) {
             return {
                 "content-type": "application/json",
                 authorization: "Bearer " + session.gatewayToken,
@@ -30170,7 +31124,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             return headers;
         }
         __webpack_require__.d(__webpack_exports__, {
-            A1: ()=>requestHeaders1,
+            A1: ()=>requestHeaders,
             Ew: ()=>headersFromEnsureSandbox,
             _6: ()=>ensureSandboxHeaders,
             bQ: ()=>mergeGatewayHeaders,
@@ -30450,7 +31404,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             Xt: ()=>withCodexSender
         });
     },
-    "./src/core/store.js" (__unused_rspack___webpack_module__, __unused_rspack___webpack_exports__, __webpack_require__) {
+    "./src/core/store.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
         var node_crypto__rspack_import_0 = __webpack_require__("node:crypto");
         var node_fs__rspack_import_1 = __webpack_require__("node:fs");
         var node_os__rspack_import_2 = __webpack_require__("node:os");
@@ -30460,7 +31414,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         const PROFILE_FILE = "profile.json";
         const GROUP_FILE = "group.json";
         const SETTINGS_FILE = "settings.json";
-        const AVATAR_SHAPES1 = null && [
+        const AVATAR_SHAPES1 = [
             "blob",
             "pebble",
             "bean",
@@ -30489,7 +31443,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             "pumpkin",
             "turkey"
         ];
-        const AVATAR_COLORS1 = null && [
+        const AVATAR_COLORS1 = [
             "black",
             "brown",
             "red",
@@ -30520,7 +31474,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             return UUID_RE.test(value);
         }
         function defaultCandidateRoots() {
-            const home = homedir();
+            const home = (0, node_os__rspack_import_2.homedir)();
             const env = [
                 process.env.GROK_BOT_AGENTS_DIR
             ].filter(Boolean);
@@ -30528,22 +31482,22 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 ...env,
                 "/home/box/agent-data/agents",
                 "/home/box/sand-data/agents",
-                join(home, ".grokbot", "agent-data", "agents"),
-                join(home, ".grokbot", "sand-data", "agents"),
-                join(home, "Library", "Application Support", "Grok Bot", "agent-data", "agents"),
-                join(home, "Library", "Application Support", "Grok Bot", "sand-data", "agents")
+                (0, node_path__rspack_import_3.join)(home, ".grokbot", "agent-data", "agents"),
+                (0, node_path__rspack_import_3.join)(home, ".grokbot", "sand-data", "agents"),
+                (0, node_path__rspack_import_3.join)(home, "Library", "Application Support", "Grok Bot", "agent-data", "agents"),
+                (0, node_path__rspack_import_3.join)(home, "Library", "Application Support", "Grok Bot", "sand-data", "agents")
             ];
         }
         function looksLikeAgentsRoot(dir) {
-            if (!dir || !existsSync(dir) || !statSync(dir).isDirectory()) return false;
-            const entries = readdirSync(dir, {
+            if (!dir || !(0, node_fs__rspack_import_1.existsSync)(dir) || !(0, node_fs__rspack_import_1.statSync)(dir).isDirectory()) return false;
+            const entries = (0, node_fs__rspack_import_1.readdirSync)(dir, {
                 withFileTypes: true
             });
-            return entries.some((e)=>e.isDirectory() && isUuid(e.name) && existsSync(join(dir, e.name, PROFILE_FILE)));
+            return entries.some((e)=>e.isDirectory() && isUuid(e.name) && (0, node_fs__rspack_import_1.existsSync)((0, node_path__rspack_import_3.join)(dir, e.name, PROFILE_FILE)));
         }
         function resolveAgentsRoot(explicit) {
             if (explicit) {
-                mkdirSync(explicit, {
+                (0, node_fs__rspack_import_1.mkdirSync)(explicit, {
                     recursive: true
                 });
                 return explicit;
@@ -30778,6 +31732,15 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const member = resolveRef(root, memberRef);
             return setGroupMembers(root, group.id, group.memberIds.filter((id)=>id !== member.id));
         }
+        __webpack_require__.d(__webpack_exports__, {
+            A8: ()=>looksLikeAgentsRoot,
+            AD: ()=>StoreError,
+            v1: ()=>resolveAgentsRoot,
+            ye: ()=>defaultCandidateRoots
+        }, {
+            Jb: AVATAR_SHAPES1,
+            T7: AVATAR_COLORS1
+        });
     },
     "./src/core/transcript.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
         function toSafeText(value) {
@@ -30868,6 +31831,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         }
         __webpack_require__.d(__webpack_exports__, {
             N3: ()=>transcriptDelta,
+            p2: ()=>sourceEntryId,
             u0: ()=>entryText1,
             xw: ()=>transcriptEntries1
         });
@@ -30909,7 +31873,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const h = String(hostname || "").toLowerCase();
             return isCursorApiHostname(h) || h.endsWith(".cursorvm.com");
         }
-        function assertAllowedCredentialUrl1(rawUrl, opts = {}) {
+        function assertAllowedCredentialUrl(rawUrl, opts = {}) {
             const kind = opts.kind || "gateway";
             const label = kind === "backend" ? "backend URL" : "gateway URL";
             let parsed;
@@ -30956,7 +31920,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return String(rawUrl).replace(/\/$/, "");
         }
-        function redactSecrets1(text) {
+        function redactSecrets(text) {
             let s = String(text);
             s = s.replace(/(^|[\s,{;])((?:set-cookie|cookie)\s*[:=]\s*)([^\n;]+?)(?=\s+(?:set-cookie|cookie|authorization|proxy-authorization)\b|\s*$)/gi, "$1$2<redacted>");
             s = s.replace(/(^|[\s,{;])((?:authorization|proxy-authorization)\s*[:=]\s*)(\S+(?:\s+\S+)?)/gi, "$1$2<redacted>");
@@ -30966,8 +31930,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             return s;
         }
         __webpack_require__.d(__webpack_exports__, {
-            Re: ()=>assertAllowedCredentialUrl1,
-            fp: ()=>redactSecrets1
+            Re: ()=>assertAllowedCredentialUrl,
+            fp: ()=>redactSecrets
         });
     },
     "./src/core/user-machine-guidance.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
@@ -31046,10 +32010,10 @@ function __webpack_require__(moduleId) {
 var __webpack_exports__ = {};
 var node_worker_threads__rspack_import_0 = __webpack_require__("node:worker_threads");
 var react__rspack_import_1 = __webpack_require__("./node_modules/react/react.react-server.js");
-var _agent_bundle_runtime_flight_server__rspack_import_28 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/flight/server.js");
-var _agent_bundle_runtime__rspack_import_25 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/49.js");
-var _agent_bundle_runtime__rspack_import_26 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
-var _agent_bundle_runtime__rspack_import_27 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+var _agent_bundle_runtime_flight_server__rspack_import_31 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/flight/server.js");
+var _agent_bundle_runtime__rspack_import_28 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/49.js");
+var _agent_bundle_runtime__rspack_import_29 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
+var _agent_bundle_runtime__rspack_import_30 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
 var node_url__rspack_import_2 = __webpack_require__("node:url");
 var _src_mcp_grok_bot_tools_chatgpt_desktop_list_hosts_tsx__rspack_import_3 = __webpack_require__("./src/mcp/grok-bot/tools/chatgpt_desktop_list_hosts.tsx");
 var _src_mcp_grok_bot_tools_chatgpt_desktop_list_threads_tsx__rspack_import_4 = __webpack_require__("./src/mcp/grok-bot/tools/chatgpt_desktop_list_threads.tsx");
@@ -31065,14 +32029,17 @@ var _src_mcp_grok_bot_tools_codex_send_tsx__rspack_import_13 = __webpack_require
 var _src_mcp_grok_bot_tools_codex_threads_tsx__rspack_import_14 = __webpack_require__("./src/mcp/grok-bot/tools/codex_threads.tsx");
 var _src_mcp_grok_bot_tools_codex_wait_tsx__rspack_import_15 = __webpack_require__("./src/mcp/grok-bot/tools/codex_wait.tsx");
 var _src_mcp_grok_bot_tools_codex_watch_tsx__rspack_import_16 = __webpack_require__("./src/mcp/grok-bot/tools/codex_watch.tsx");
-var _src_mcp_grok_bot_tools_gbot_bridge_start_tsx__rspack_import_17 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bridge_start.tsx");
-var _src_mcp_grok_bot_tools_gbot_bridge_status_tsx__rspack_import_18 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bridge_status.tsx");
-var _src_mcp_grok_bot_tools_gbot_bridge_stop_tsx__rspack_import_19 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bridge_stop.tsx");
-var _src_mcp_grok_bot_tools_gbot_codex_respond_tsx__rspack_import_20 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_codex_respond.tsx");
-var _src_mcp_grok_bot_tools_gbot_grok_approvals_tsx__rspack_import_21 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_grok_approvals.tsx");
-var _src_mcp_grok_bot_tools_gbot_grok_respond_tsx__rspack_import_22 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_grok_respond.tsx");
-var _src_mcp_grok_bot_tools_gbot_send_tsx__rspack_import_23 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_send.tsx");
-var _src_mcp_grok_bot_tools_gbot_thread_tsx__rspack_import_24 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_thread.tsx");
+var _src_mcp_grok_bot_tools_gbot_bots_list_tsx__rspack_import_17 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bots_list.tsx");
+var _src_mcp_grok_bot_tools_gbot_bridge_start_tsx__rspack_import_18 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bridge_start.tsx");
+var _src_mcp_grok_bot_tools_gbot_bridge_status_tsx__rspack_import_19 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bridge_status.tsx");
+var _src_mcp_grok_bot_tools_gbot_bridge_stop_tsx__rspack_import_20 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_bridge_stop.tsx");
+var _src_mcp_grok_bot_tools_gbot_codex_respond_tsx__rspack_import_21 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_codex_respond.tsx");
+var _src_mcp_grok_bot_tools_gbot_doctor_tsx__rspack_import_22 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_doctor.tsx");
+var _src_mcp_grok_bot_tools_gbot_grok_approvals_tsx__rspack_import_23 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_grok_approvals.tsx");
+var _src_mcp_grok_bot_tools_gbot_grok_respond_tsx__rspack_import_24 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_grok_respond.tsx");
+var _src_mcp_grok_bot_tools_gbot_send_tsx__rspack_import_25 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_send.tsx");
+var _src_mcp_grok_bot_tools_gbot_thread_tsx__rspack_import_26 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_thread.tsx");
+var _src_mcp_grok_bot_tools_gbot_wait_tsx__rspack_import_27 = __webpack_require__("./src/mcp/grok-bot/tools/gbot_wait.tsx");
 const route0 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_chatgpt_desktop_list_hosts_tsx__rspack_import_3, 'default'), _src_mcp_grok_bot_tools_chatgpt_desktop_list_hosts_tsx__rspack_import_3);
 const route1 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_chatgpt_desktop_list_threads_tsx__rspack_import_4, 'default'), _src_mcp_grok_bot_tools_chatgpt_desktop_list_threads_tsx__rspack_import_4);
 const route2 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_chatgpt_desktop_open_thread_tsx__rspack_import_5, 'default'), _src_mcp_grok_bot_tools_chatgpt_desktop_open_thread_tsx__rspack_import_5);
@@ -31087,14 +32054,17 @@ const route10 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_codex_send
 const route11 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_codex_threads_tsx__rspack_import_14, 'default'), _src_mcp_grok_bot_tools_codex_threads_tsx__rspack_import_14);
 const route12 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_codex_wait_tsx__rspack_import_15, 'default'), _src_mcp_grok_bot_tools_codex_wait_tsx__rspack_import_15);
 const route13 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_codex_watch_tsx__rspack_import_16, 'default'), _src_mcp_grok_bot_tools_codex_watch_tsx__rspack_import_16);
-const route14 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bridge_start_tsx__rspack_import_17, 'default'), _src_mcp_grok_bot_tools_gbot_bridge_start_tsx__rspack_import_17);
-const route15 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bridge_status_tsx__rspack_import_18, 'default'), _src_mcp_grok_bot_tools_gbot_bridge_status_tsx__rspack_import_18);
-const route16 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bridge_stop_tsx__rspack_import_19, 'default'), _src_mcp_grok_bot_tools_gbot_bridge_stop_tsx__rspack_import_19);
-const route17 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_codex_respond_tsx__rspack_import_20, 'default'), _src_mcp_grok_bot_tools_gbot_codex_respond_tsx__rspack_import_20);
-const route18 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_grok_approvals_tsx__rspack_import_21, 'default'), _src_mcp_grok_bot_tools_gbot_grok_approvals_tsx__rspack_import_21);
-const route19 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_grok_respond_tsx__rspack_import_22, 'default'), _src_mcp_grok_bot_tools_gbot_grok_respond_tsx__rspack_import_22);
-const route20 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_send_tsx__rspack_import_23, 'default'), _src_mcp_grok_bot_tools_gbot_send_tsx__rspack_import_23);
-const route21 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_thread_tsx__rspack_import_24, 'default'), _src_mcp_grok_bot_tools_gbot_thread_tsx__rspack_import_24);
+const route14 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bots_list_tsx__rspack_import_17, 'default'), _src_mcp_grok_bot_tools_gbot_bots_list_tsx__rspack_import_17);
+const route15 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bridge_start_tsx__rspack_import_18, 'default'), _src_mcp_grok_bot_tools_gbot_bridge_start_tsx__rspack_import_18);
+const route16 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bridge_status_tsx__rspack_import_19, 'default'), _src_mcp_grok_bot_tools_gbot_bridge_status_tsx__rspack_import_19);
+const route17 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_bridge_stop_tsx__rspack_import_20, 'default'), _src_mcp_grok_bot_tools_gbot_bridge_stop_tsx__rspack_import_20);
+const route18 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_codex_respond_tsx__rspack_import_21, 'default'), _src_mcp_grok_bot_tools_gbot_codex_respond_tsx__rspack_import_21);
+const route19 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_doctor_tsx__rspack_import_22, 'default'), _src_mcp_grok_bot_tools_gbot_doctor_tsx__rspack_import_22);
+const route20 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_grok_approvals_tsx__rspack_import_23, 'default'), _src_mcp_grok_bot_tools_gbot_grok_approvals_tsx__rspack_import_23);
+const route21 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_grok_respond_tsx__rspack_import_24, 'default'), _src_mcp_grok_bot_tools_gbot_grok_respond_tsx__rspack_import_24);
+const route22 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_send_tsx__rspack_import_25, 'default'), _src_mcp_grok_bot_tools_gbot_send_tsx__rspack_import_25);
+const route23 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_thread_tsx__rspack_import_26, 'default'), _src_mcp_grok_bot_tools_gbot_thread_tsx__rspack_import_26);
+const route24 = Object.assign({}, Reflect.get(_src_mcp_grok_bot_tools_gbot_wait_tsx__rspack_import_27, 'default'), _src_mcp_grok_bot_tools_gbot_wait_tsx__rspack_import_27);
 globalThis.__rspack_rsc_manifest__ ??= Object.freeze({
     clientManifest: Object.freeze({})
 });
@@ -31106,7 +32076,7 @@ const processLifetime = {
     instanceId: crypto.randomUUID(),
     pid: process.pid
 };
-const pluginRoot = (0, _agent_bundle_runtime__rspack_import_25.E7)({
+const pluginRoot = (0, _agent_bundle_runtime__rspack_import_28.E7)({
     fallback: (0, node_url__rspack_import_2.fileURLToPath)(new URL('..', import.meta.url)),
     stateAnchor: 'user-data'
 });
@@ -31791,6 +32761,41 @@ const routes = Object.freeze({
         name: "codex_watch",
         serverId: "mcp:grok-bot"
     }),
+    "tool:grok-bot/gbot_bots_list": Object.freeze({
+        config: {
+            "annotations": {
+                "readOnlyHint": true
+            },
+            "description": "List available Grok Bot bots and groups from the live gateway, including id, name, kind, harness, and group members.",
+            "excludeClients": [
+                "grok bot",
+                "grokbot",
+                "grok-bot"
+            ],
+            "inputJsonSchema": {
+                "additionalProperties": false,
+                "properties": {
+                    "kind": {
+                        "default": "all",
+                        "description": "Filter by record kind: all (default), bot, or group.",
+                        "enum": [
+                            "all",
+                            "bot",
+                            "group"
+                        ],
+                        "type": "string"
+                    }
+                },
+                "type": "object"
+            },
+            "title": "List Grok Bot bots and groups"
+        },
+        id: "tool:grok-bot/gbot_bots_list",
+        kind: "tool",
+        module: route14,
+        name: "gbot_bots_list",
+        serverId: "mcp:grok-bot"
+    }),
     "tool:grok-bot/gbot_bridge_start": Object.freeze({
         config: {
             "annotations": {
@@ -31829,7 +32834,7 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_bridge_start",
         kind: "tool",
-        module: route14,
+        module: route15,
         name: "gbot_bridge_start",
         serverId: "mcp:grok-bot"
     }),
@@ -31855,7 +32860,7 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_bridge_status",
         kind: "tool",
-        module: route15,
+        module: route16,
         name: "gbot_bridge_status",
         serverId: "mcp:grok-bot"
     }),
@@ -31884,7 +32889,7 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_bridge_stop",
         kind: "tool",
-        module: route16,
+        module: route17,
         name: "gbot_bridge_stop",
         serverId: "mcp:grok-bot"
     }),
@@ -31943,8 +32948,38 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_codex_respond",
         kind: "tool",
-        module: route17,
+        module: route18,
         name: "gbot_codex_respond",
+        serverId: "mcp:grok-bot"
+    }),
+    "tool:grok-bot/gbot_doctor": Object.freeze({
+        config: {
+            "annotations": {
+                "readOnlyHint": true
+            },
+            "description": "Inspect Grok Bot auth sources, descriptor state, and optional read-only live gateway health/roster probe (never sends messages).",
+            "excludeClients": [
+                "grok bot",
+                "grokbot",
+                "grok-bot"
+            ],
+            "inputJsonSchema": {
+                "additionalProperties": false,
+                "properties": {
+                    "probe": {
+                        "default": false,
+                        "description": "Run a read-only live gateway /health and listAgents probe.",
+                        "type": "boolean"
+                    }
+                },
+                "type": "object"
+            },
+            "title": "Diagnose Grok Bot auth and gateway"
+        },
+        id: "tool:grok-bot/gbot_doctor",
+        kind: "tool",
+        module: route19,
+        name: "gbot_doctor",
         serverId: "mcp:grok-bot"
     }),
     "tool:grok-bot/gbot_grok_approvals": Object.freeze({
@@ -31974,7 +33009,7 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_grok_approvals",
         kind: "tool",
-        module: route18,
+        module: route20,
         name: "gbot_grok_approvals",
         serverId: "mcp:grok-bot"
     }),
@@ -32021,7 +33056,7 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_grok_respond",
         kind: "tool",
-        module: route19,
+        module: route21,
         name: "gbot_grok_respond",
         serverId: "mcp:grok-bot"
     }),
@@ -32040,6 +33075,10 @@ const routes = Object.freeze({
                 "additionalProperties": false,
                 "properties": {
                     "bindingId": {
+                        "type": "string"
+                    },
+                    "clientNonce": {
+                        "description": "Caller-supplied idempotency nonce (reused only on explicit retry; never auto-resent; manual/direct sends only).",
                         "type": "string"
                     },
                     "codexThreadId": {
@@ -32065,11 +33104,19 @@ const routes = Object.freeze({
                         ],
                         "type": "string"
                     },
+                    "replyTo": {
+                        "description": "Prior message id this send replies to (manual/direct sends only).",
+                        "type": "string"
+                    },
                     "requestId": {
                         "type": "string"
                     },
                     "target": {
                         "type": "string"
+                    },
+                    "verify": {
+                        "description": "Verify uncertain delivery against server send status or thread tail using clientNonce without resending (manual/direct sends only).",
+                        "type": "boolean"
                     }
                 },
                 "required": [
@@ -32082,7 +33129,7 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_send",
         kind: "tool",
-        module: route20,
+        module: route22,
         name: "gbot_send",
         serverId: "mcp:grok-bot"
     }),
@@ -32091,7 +33138,7 @@ const routes = Object.freeze({
             "annotations": {
                 "readOnlyHint": true
             },
-            "description": "Read a bounded Grok Bot thread tail. Returns a small receipt by default; pass the last cursor as after for an exclusive client-side delta, or full:true to include bounded entry text.",
+            "description": "Read a bounded Grok Bot thread tail, older page (beforeSeq), or rooted thread (root). Returns a small receipt by default; pass the last cursor as after/cursor for an exclusive client-side delta, or full:true to include bounded entry text.",
             "excludeClients": [
                 "grok bot",
                 "grokbot",
@@ -32104,6 +33151,14 @@ const routes = Object.freeze({
                         "description": "Opaque cursor from the previous call. Returns entries strictly after it; an unknown cursor resets with a bounded snapshot.",
                         "type": "string"
                     },
+                    "beforeSeq": {
+                        "description": "Backward history pagination sequence cursor from a prior response nextBeforeSeq. Returns older entries before this sequence.",
+                        "type": "number"
+                    },
+                    "cursor": {
+                        "description": "Alias for after (opaque entry id from the previous call). Cannot be combined with after, beforeSeq, or root.",
+                        "type": "string"
+                    },
                     "full": {
                         "default": false,
                         "description": "Return entries with text up to bounded budgets (20k chars per entry, 200k total). Every entry reports truncated/fullLength; read any remainder with `gbot thread --full` / `--json` on the machine.",
@@ -32113,6 +33168,10 @@ const routes = Object.freeze({
                         "default": 40,
                         "description": "How many trailing entries to inspect (1-200). Entries are returned only with full:true.",
                         "type": "number"
+                    },
+                    "root": {
+                        "description": "Read one rooted thread by root message id. Cannot be combined with after, cursor, or beforeSeq.",
+                        "type": "string"
                     },
                     "target": {
                         "description": "Bot or group name or id, for example \"General\".",
@@ -32128,8 +33187,66 @@ const routes = Object.freeze({
         },
         id: "tool:grok-bot/gbot_thread",
         kind: "tool",
-        module: route21,
+        module: route23,
         name: "gbot_thread",
+        serverId: "mcp:grok-bot"
+    }),
+    "tool:grok-bot/gbot_wait": Object.freeze({
+        config: {
+            "annotations": {
+                "readOnlyHint": true
+            },
+            "description": "Wait for a reply in a Grok Bot bot or group thread using read-only bounded polling. Pass after (cursor) or clientNonce from gbot_send to avoid missing fast replies; returns replied, needs-approval, timeout, gap-reset, or aborted.",
+            "excludeClients": [
+                "grok bot",
+                "grokbot",
+                "grok-bot"
+            ],
+            "inputJsonSchema": {
+                "additionalProperties": false,
+                "properties": {
+                    "after": {
+                        "description": "Wait for a reply strictly after this entry id / cursor.",
+                        "type": "string"
+                    },
+                    "clientNonce": {
+                        "description": "Wait for a reply after the sent user message carrying this clientNonce.",
+                        "type": "string"
+                    },
+                    "intervalMs": {
+                        "default": 1500,
+                        "description": "Polling interval in milliseconds (50-30000).",
+                        "type": "number"
+                    },
+                    "limit": {
+                        "default": 40,
+                        "description": "Trailing entries inspected per poll (1-200).",
+                        "type": "number"
+                    },
+                    "target": {
+                        "description": "Bot or group name or id, for example \"General\".",
+                        "type": "string"
+                    },
+                    "timeoutMs": {
+                        "default": 60000,
+                        "description": "Bounded wait timeout in milliseconds (1-600000).",
+                        "type": "number"
+                    }
+                },
+                "required": [
+                    "target"
+                ],
+                "type": "object"
+            },
+            "render": {
+                "maxElapsedMs": 660000
+            },
+            "title": "Wait for a Grok Bot reply"
+        },
+        id: "tool:grok-bot/gbot_wait",
+        kind: "tool",
+        module: route24,
+        name: "gbot_wait",
         serverId: "mcp:grok-bot"
     })
 });
@@ -32176,7 +33293,7 @@ const render = async (message)=>{
     };
     try {
         const plugin = message.plugin ?? pluginRoot.identity;
-        await (0, _agent_bundle_runtime__rspack_import_26.iC)({
+        await (0, _agent_bundle_runtime__rspack_import_29.iC)({
             ...message.actor === undefined ? {} : {
                 actor: message.actor
             },
@@ -32190,7 +33307,7 @@ const render = async (message)=>{
                 operationId: route.id,
                 surface: route.name
             },
-            lineage: message.lineage ?? (0, _agent_bundle_runtime__rspack_import_26.hU)('not-provided'),
+            lineage: message.lineage ?? (0, _agent_bundle_runtime__rspack_import_29.hU)('not-provided'),
             plugin,
             progress: {
                 report: async (update)=>{
@@ -32206,7 +33323,7 @@ const render = async (message)=>{
                 session: message.session
             },
             signal: controller.signal,
-            terminal: message.terminal ?? (0, _agent_bundle_runtime__rspack_import_26.hU)('not-provided'),
+            terminal: message.terminal ?? (0, _agent_bundle_runtime__rspack_import_29.hU)('not-provided'),
             ...message.workspace === undefined ? {} : {
                 workspace: message.workspace
             }
@@ -32241,10 +33358,10 @@ const render = async (message)=>{
                 type: 'observed-render-start'
             });
             const renderStartedAt = performance.now();
-            const element = validationError === undefined ? composeLayouts(observedRoute, props, controller.signal) : (0, react__rspack_import_1.createElement)(_agent_bundle_runtime__rspack_import_27.g.Result, null, (0, react__rspack_import_1.createElement)(_agent_bundle_runtime__rspack_import_27.g.Error, {
+            const element = validationError === undefined ? composeLayouts(observedRoute, props, controller.signal) : (0, react__rspack_import_1.createElement)(_agent_bundle_runtime__rspack_import_30.g.Result, null, (0, react__rspack_import_1.createElement)(_agent_bundle_runtime__rspack_import_30.g.Error, {
                 code: 'invalid-input'
             }, `Input validation error: ${validationError instanceof Error ? validationError.message : String(validationError)}`));
-            const flight = (0, _agent_bundle_runtime_flight_server__rspack_import_28.y)(element, {
+            const flight = (0, _agent_bundle_runtime_flight_server__rspack_import_31.y)(element, {
                 signal: controller.signal
             });
             const reader = flight.getReader();

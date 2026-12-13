@@ -26887,28 +26887,209 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found"
             };
         }
-        async function getTranscriptTail(session, ref, limit = 40) {
-            const rec = await resolveRef(session, ref);
+        async function getTranscriptTail(session, ref, limit = 40, options = {}) {
+            const rec = await resolveRef(session, ref, {
+                signal: options?.signal
+            });
             const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-            const data = await gatewayCall(session, "getAgentTranscriptTail", {
+            const body = {
                 id: rec.id,
                 limit: bounded
+            };
+            if (options && options.beforeSeq !== undefined && options.beforeSeq !== null) {
+                const seq = Number(options.beforeSeq);
+                if (!Number.isInteger(seq) || seq < 0) {
+                    throw new GatewayError("beforeSeq must be a non-negative integer.");
+                }
+                body.beforeSeq = seq;
+            }
+            const data = await gatewayCall(session, "getAgentTranscriptTail", body, {
+                signal: options?.signal
             });
             return {
                 target: rec,
                 transcript: data
             };
         }
-        async function getThread(session, ref, rootId) {
-            const rec = await resolveRef(session, ref);
+        async function getThread(session, ref, rootId, options = {}) {
+            const rec = await resolveRef(session, ref, {
+                signal: options?.signal
+            });
             const data = await gatewayCall(session, "getAgentThread", {
                 id: rec.id,
                 rootId
+            }, {
+                signal: options?.signal
             });
             return {
                 target: rec,
                 thread: data
             };
+        }
+        const WAIT_DEFAULT_TIMEOUT_MS = 60000;
+        const WAIT_MAX_TIMEOUT_MS = 600000;
+        const WAIT_DEFAULT_INTERVAL_MS = 1500;
+        const WAIT_MIN_INTERVAL_MS = 50;
+        const WAIT_MAX_INTERVAL_MS = 30000;
+        function lastEntryId(entries, fallback = "") {
+            for(let i = entries.length - 1; i >= 0; i -= 1){
+                const id = sourceEntryId(entries[i]);
+                if (id) return id;
+            }
+            return fallback;
+        }
+        function isBotReplyEntry(entry) {
+            if (!entry || typeof entry !== "object") return false;
+            if (entry.role === "user" || entry.kind === "user-message") return false;
+            if (grokApproval(entry)) return false;
+            if (entry.kind === "send-message") {
+                const type = entry.message && typeof entry.message === "object" ? entry.message.type : undefined;
+                if (type === "auto-review-approval" || type === "local-tool-permission") return false;
+                return true;
+            }
+            if (entry.role === "assistant" || entry.role === "bot" || entry.role === "agent") return true;
+            if (entry.kind === "assistant-message") return true;
+            return false;
+        }
+        async function waitForReply(session, ref, options = {}) {
+            const { after, clientNonce, timeoutMs = WAIT_DEFAULT_TIMEOUT_MS, intervalMs = WAIT_DEFAULT_INTERVAL_MS, limit = 40, signal } = options;
+            if (after !== undefined && clientNonce !== undefined) {
+                throw new GatewayError("Specify either after or clientNonce, not both.");
+            }
+            const boundedTimeoutMs = Math.min(Math.max(Math.trunc(Number(timeoutMs) || WAIT_DEFAULT_TIMEOUT_MS), 1), WAIT_MAX_TIMEOUT_MS);
+            const boundedIntervalMs = Math.min(Math.max(Math.trunc(Number(intervalMs) || WAIT_DEFAULT_INTERVAL_MS), WAIT_MIN_INTERVAL_MS), WAIT_MAX_INTERVAL_MS);
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 40), 1), 200);
+            assertGatewayActive(signal);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            const startedAt = Date.now();
+            const deadline = startedAt + boundedTimeoutMs;
+            let polls = 0;
+            let lastCursor = typeof after === "string" ? after : "";
+            let baselineCaptured = after !== undefined || clientNonce !== undefined;
+            let baselineCursor = typeof after === "string" ? after : "";
+            let lastError;
+            for(;;){
+                if (signal?.aborted) {
+                    return {
+                        status: "aborted",
+                        target,
+                        cursor: lastCursor,
+                        polls,
+                        elapsedMs: Date.now() - startedAt
+                    };
+                }
+                polls += 1;
+                try {
+                    const data = await gatewayCall(session, "getAgentTranscriptTail", {
+                        id: target.id,
+                        limit: boundedLimit
+                    }, {
+                        signal
+                    });
+                    const entries = Array.isArray(data?.entries) ? data.entries : [];
+                    lastCursor = lastEntryId(entries, lastCursor);
+                    lastError = undefined;
+                    let incoming = [];
+                    let nonceRequestId;
+                    if (after !== undefined) {
+                        const idx = entries.findIndex((entry)=>sourceEntryId(entry) === after);
+                        if (idx === -1) {
+                            return {
+                                status: "gap-reset",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt
+                            };
+                        }
+                        incoming = entries.slice(idx + 1);
+                    } else if (clientNonce !== undefined) {
+                        const idx = entries.findIndex((entry)=>entryMatchesNonce(entry, clientNonce));
+                        if (idx !== -1) {
+                            const anchor = entries[idx];
+                            if (typeof anchor?.requestId === "string" && anchor.requestId) {
+                                nonceRequestId = anchor.requestId;
+                            }
+                            incoming = entries.slice(idx + 1);
+                        }
+                    } else if (!baselineCaptured) {
+                        baselineCursor = lastEntryId(entries, "");
+                        baselineCaptured = true;
+                    } else if (baselineCursor === "") {
+                        incoming = entries;
+                    } else {
+                        const idx = entries.findIndex((entry)=>sourceEntryId(entry) === baselineCursor);
+                        if (idx === -1) {
+                            return {
+                                status: "gap-reset",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt
+                            };
+                        }
+                        incoming = entries.slice(idx + 1);
+                    }
+                    if (incoming.length > 0) {
+                        let replies = incoming.filter(isBotReplyEntry);
+                        if (nonceRequestId && replies.some((entry)=>entry.requestId === nonceRequestId)) {
+                            replies = replies.filter((entry)=>entry.requestId === nonceRequestId);
+                        }
+                        if (replies.length > 0) {
+                            return {
+                                status: "replied",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt,
+                                reply: replies[replies.length - 1],
+                                entries: replies
+                            };
+                        }
+                        const approvals = incoming.map(grokApproval).filter(Boolean);
+                        if (approvals.length > 0) {
+                            return {
+                                status: "needs-approval",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt,
+                                approval: approvals[0]
+                            };
+                        }
+                    }
+                } catch (error) {
+                    if (signal?.aborted) {
+                        return {
+                            status: "aborted",
+                            target,
+                            cursor: lastCursor,
+                            polls,
+                            elapsedMs: Date.now() - startedAt
+                        };
+                    }
+                    if (error instanceof GatewayError && error.status != null && error.status >= 400 && error.status < 500 && error.status !== 429) {
+                        throw error;
+                    }
+                    lastError = redactSecrets(error instanceof Error ? error.message : String(error));
+                }
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    return {
+                        status: "timeout",
+                        target,
+                        cursor: lastCursor,
+                        polls,
+                        elapsedMs: Date.now() - startedAt,
+                        ...lastError ? {
+                            lastError
+                        } : {}
+                    };
+                }
+                await sleepWithSignal(Math.min(boundedIntervalMs, remaining), signal);
+            }
         }
         async function listGrokApprovals(session, ref) {
             const { target, transcript } = await getTranscriptTail(session, ref, 200);
@@ -29448,13 +29629,13 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!payload || typeof payload !== "object") return [];
             return Array.isArray(payload.entries) ? payload.entries : [];
         }
-        function sourceEntryId(entry) {
+        function sourceEntryId1(entry) {
             if (!entry || typeof entry !== "object") return "";
             return typeof entry.id === "string" ? entry.id : "";
         }
         function lastSourceId(entries, fallback = "") {
             for(let index = entries.length - 1; index >= 0; index -= 1){
-                const id = sourceEntryId(entries[index]);
+                const id = sourceEntryId1(entries[index]);
                 if (id) return id;
             }
             return fallback;
@@ -29463,7 +29644,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
             const page = transcriptEntries(payload).slice(-bounded);
             if (after === undefined) {
-                const gapReset = page.length > 0 && !sourceEntryId(page[page.length - 1]);
+                const gapReset = page.length > 0 && !sourceEntryId1(page[page.length - 1]);
                 return {
                     cursor: lastSourceId(page),
                     entries: page,
@@ -29471,7 +29652,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     gapReset
                 };
             }
-            const afterIndex = page.findIndex((entry)=>sourceEntryId(entry) === after);
+            const afterIndex = page.findIndex((entry)=>sourceEntryId1(entry) === after);
             if (afterIndex === -1) {
                 return {
                     cursor: lastSourceId(page),
@@ -29481,7 +29662,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 };
             }
             const entries = page.slice(afterIndex + 1);
-            if (entries.length > 0 && !sourceEntryId(entries[entries.length - 1])) {
+            if (entries.length > 0 && !sourceEntryId1(entries[entries.length - 1])) {
                 return {
                     cursor: lastSourceId(page),
                     entries: page,
@@ -29497,7 +29678,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
         }
         __webpack_require__.d(__webpack_exports__, {
-            p2: ()=>sourceEntryId,
+            p2: ()=>sourceEntryId1,
             u0: ()=>entryText,
             xw: ()=>transcriptEntries
         });

@@ -1,10 +1,27 @@
 import { z } from 'zod';
 
-import { connectGateway, getTranscriptTail, sendPrompt } from './core/gateway.js';
+import {
+  connectGateway,
+  getThread,
+  getTranscriptTail,
+  listAgents,
+  probeGateway,
+  sendPrompt,
+  waitForReply,
+} from './core/gateway.js';
 import { entryText, transcriptDelta, transcriptEntries as unwrapEntries } from './core/transcript.js';
 import { redactSecrets } from './core/url-policy.js';
 
-export { connectGateway, getTranscriptTail, sendPrompt, transcriptDelta };
+export {
+  connectGateway,
+  getThread,
+  getTranscriptTail,
+  listAgents,
+  probeGateway,
+  sendPrompt,
+  transcriptDelta,
+  waitForReply,
+};
 
 // Hosts and the CLI print thrown error text (and stack), and a fetch or proxy failure can echo
 // a credential. Rewrap with a redacted message; keep `name` and own fields such as `reason`,
