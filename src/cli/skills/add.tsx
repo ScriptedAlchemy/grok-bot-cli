@@ -33,7 +33,7 @@ const skillFile = async (path: string): Promise<string> => {
 
 export default async function skillsAdd({ input }: CliRouteProps<typeof inputSchema>) {
   const markdown = await readFile(await skillFile(input.path), 'utf8');
-  const backend = await openBackendFromInput(input);
+  const backend = await openBackendFromInput(input, { requiresGateway: true });
   const skill = resultSchema.parse(await backend.addSkill(markdown));
   return (
     <Agent.Result value={skill}>

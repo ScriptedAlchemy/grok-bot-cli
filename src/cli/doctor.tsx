@@ -7,7 +7,7 @@ import {
   inspectGrokBotAppCredentials,
   inspectGrokBotGatewaySession,
 } from '../core/app-session.js';
-import { hasGatewayAuth } from '../core/gateway.js';
+import { hasGatewayAuth, probeGateway } from '../core/gateway.js';
 import {
   defaultCandidateRoots,
   looksLikeAgentsRoot,
@@ -24,12 +24,15 @@ export const config = {
       dir: { description: 'Agents directory for --files mode', type: 'string' },
       files: { description: 'Force the on-disk agents store', type: 'boolean' },
       gateway: { description: 'Force the live gateway', type: 'boolean' },
+      probe: { description: 'Run read-only live gateway health and roster probe (never sends messages)', type: 'boolean' },
     },
     type: 'object',
   },
 } satisfies CliRouteConfig;
 
-export const inputSchema = backendFlagsSchema;
+export const inputSchema = backendFlagsSchema.extend({
+  probe: z.boolean().default(false),
+}).strict();
 export const resultSchema = z.object({
   appVersion: z.string().nullable(),
   authSources: z.object({
@@ -45,6 +48,7 @@ export const resultSchema = z.object({
   grokBotAppCredentials: z.record(z.string(), z.json()),
   grokBotAppSession: z.record(z.string(), z.json()),
   note: z.string(),
+  probe: z.record(z.string(), z.json()).optional(),
   resolved: z.string().nullable(),
 }).strict();
 
@@ -76,13 +80,17 @@ export default async function doctor({ input }: CliRouteProps<typeof inputSchema
     (process.env.GROK_BOT_GATEWAY_TOKEN || '').trim(),
   );
   const cursorAccessToken = Boolean((process.env.CURSOR_ACCESS_TOKEN || '').trim());
+  const sessionRecoverable =
+    !grokBotAppSession.present ||
+    grokBotAppSession.code === 'EMPTY_ENTRIES' ||
+    grokBotAppSession.code === 'EXPIRED_DESCRIPTOR';
   const active = gatewayOverride
     ? ('gateway-override' as const)
     : grokBotAppSession.usable
       ? ('app-session' as const)
       : cursorAccessToken
         ? ('cursor-access-token' as const)
-        : !grokBotAppSession.present && grokBotAppCredentials.usable
+        : sessionRecoverable && grokBotAppCredentials.usable
           ? ('app-credentials' as const)
           : ('none' as const);
 
@@ -95,6 +103,8 @@ export default async function doctor({ input }: CliRouteProps<typeof inputSchema
   };
   const sessionJson = stripUndefined(grokBotAppSession as Record<string, unknown>);
   const credentialsJson = stripUndefined(grokBotAppCredentials as Record<string, unknown>);
+  const probeRaw = input.probe ? await probeGateway() : undefined;
+  const probeJson = probeRaw ? stripUndefined(probeRaw as Record<string, unknown>) : undefined;
   const value = {
     resolved,
     found,
@@ -104,12 +114,14 @@ export default async function doctor({ input }: CliRouteProps<typeof inputSchema
     appVersion,
     grokBotAppSession: sessionJson,
     grokBotAppCredentials: credentialsJson,
+    ...(probeJson ? { probe: probeJson } : {}),
     note,
   };
 
   const sessionMetaParts: string[] = [];
   if (typeof sessionJson.version === 'number') sessionMetaParts.push(`v${sessionJson.version}`);
   if (typeof sessionJson.savedAt === 'string') sessionMetaParts.push(`saved ${sessionJson.savedAt}`);
+  if (sessionJson.stale === true) sessionMetaParts.push('stale');
   const sessionMeta = sessionMetaParts.length ? ` (${sessionMetaParts.join(', ')})` : '';
 
   const sessionCode = typeof sessionJson.code === 'string' ? ` [${sessionJson.code}]` : '';
@@ -138,12 +150,68 @@ export default async function doctor({ input }: CliRouteProps<typeof inputSchema
     if (credHint) credLines.push(`  hint: ${credHint}`);
   }
 
+  const probeLines: string[] = [];
+  if (probeRaw) {
+    const p = probeRaw as {
+      ok: boolean;
+      connected: boolean;
+      connectMs: number;
+      error?: string;
+      hint?: string;
+      health?: { ok: boolean; status?: number; latencyMs: number; reason?: string; error?: string };
+      listAgents?: {
+        ok: boolean;
+        status?: number;
+        latencyMs: number;
+        bots?: number;
+        groups?: number;
+        harnesses?: Record<string, number>;
+        reason?: string;
+        error?: string;
+        hint?: string;
+      };
+    };
+    if (!p.connected) {
+      probeLines.push(`live probe: failed to connect (${p.connectMs}ms): ${p.error ?? 'unknown error'}`);
+      if (p.hint) probeLines.push(`  hint: ${p.hint}`);
+    } else {
+      probeLines.push(`live probe: ${p.ok ? 'ok' : 'degraded'} (connect ${p.connectMs}ms)`);
+      const h = p.health;
+      if (h) {
+        const hDetail = [
+          typeof h.status === 'number' ? String(h.status) : undefined,
+          `${h.latencyMs}ms`,
+          h.reason,
+          h.error,
+        ].filter(Boolean).join(', ');
+        probeLines.push(`  health: ${h.ok ? 'ok' : 'failed'} (${hDetail})`);
+      }
+      const l = p.listAgents;
+      if (l?.ok) {
+        const harnessEntries = Object.entries(l.harnesses ?? {}).map(([k, v]) => `${k}=${v}`).join(', ');
+        probeLines.push(
+          `  listAgents: ok (${l.latencyMs}ms, ${l.bots ?? 0} bots, ${l.groups ?? 0} groups${harnessEntries ? `; harnesses: ${harnessEntries}` : ''})`,
+        );
+      } else if (l) {
+        const lDetail = [
+          typeof l.status === 'number' ? String(l.status) : undefined,
+          `${l.latencyMs}ms`,
+          l.reason,
+          l.error,
+        ].filter(Boolean).join(', ');
+        probeLines.push(`  listAgents: failed (${lDetail})`);
+        if (l.hint) probeLines.push(`  hint: ${l.hint}`);
+      }
+    }
+  }
+
   const text = [
     `resolved: ${resolved ?? '(none)'}`,
     `gateway auth: ${gatewayAuthPresent ? `present (active: ${active})` : 'no'}`,
     ...sessionLines,
     ...credLines,
     ...(appVersion ? [`Grok Bot app version: ${appVersion}`] : []),
+    ...probeLines,
     'found:',
     found.length ? found.map((p) => `  ${p}`).join('\n') : '  (none)',
     'candidates:',

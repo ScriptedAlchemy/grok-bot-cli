@@ -24,7 +24,7 @@ export const inputSchema = backendFlagsSchema.extend({ skill: z.string().min(1) 
 export const resultSchema = skillSchema;
 
 export default async function skillsRemove({ input }: CliRouteProps<typeof inputSchema>) {
-  const backend = await openBackendFromInput(input);
+  const backend = await openBackendFromInput(input, { requiresGateway: true });
   const skill = resultSchema.parse(await backend.removeSkill(input.skill));
   return (
     <Agent.Result value={skill}>

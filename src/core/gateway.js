@@ -80,11 +80,19 @@ function classifyHttpFailure(method, status, headers, detail = "") {
   return {};
 }
 
+const RECOVERABLE_DESCRIPTOR_CODES = new Set(["EMPTY_ENTRIES", "EXPIRED_DESCRIPTOR"]);
+
 function classifySessionError(error) {
   const code = error && typeof error === "object" && typeof error.code === "string"
     ? error.code
     : "UNUSABLE_SESSION";
-  const reason = code === "UNSUPPORTED_VERSION" ? "descriptor-unsupported-version" : "descriptor-unusable";
+  const reason = code === "UNSUPPORTED_VERSION"
+    ? "descriptor-unsupported-version"
+    : code === "EXPIRED_DESCRIPTOR"
+      ? "descriptor-expired"
+      : code === "KEYCHAIN_TIMEOUT"
+        ? "keychain-timeout"
+        : "descriptor-unusable";
   const versionMatch = error instanceof Error ? /version\s+(\d+)/i.exec(error.message) : null;
   const hint = descriptorErrorHint(code, versionMatch ? Number(versionMatch[1]) : undefined);
   return { code, reason, hint };
@@ -146,6 +154,17 @@ function sessionFromApp(options) {
     // Descriptor present but unusable (e.g. Windows Local State missing). Fall
     // through to CURSOR_ACCESS_TOKEN → EnsureSandBox when that token is set.
     if (accessTokenFromEnv()) return null;
+    // Empty (box slept) or expired (savedAtMs TTL / authorizationRefreshAtMs) descriptors
+    // can recover automatically via active sand-secrets.json credentials → EnsureSandBox.
+    if (
+      error &&
+      typeof error === "object" &&
+      typeof error.code === "string" &&
+      RECOVERABLE_DESCRIPTOR_CODES.has(error.code) &&
+      hasGrokBotAppCredentials(options)
+    ) {
+      return null;
+    }
     if (error instanceof Error) {
       const classified = classifySessionError(error);
       throw new GatewayError(`${error.message} — ${classified.hint}`, classified);
@@ -786,10 +805,13 @@ async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce
 export async function sendPrompt(session, ref, prompt, extra = {}) {
   assertGatewayActive(extra.signal);
   const rec = await resolveRef(session, ref, { signal: extra.signal });
+  const clientNonce = typeof extra.clientNonce === "string" && extra.clientNonce.trim()
+    ? extra.clientNonce.trim()
+    : randomUUID();
   const body = {
     agentId: rec.id,
     prompt,
-    clientNonce: extra.clientNonce || randomUUID(),
+    clientNonce,
   };
   if (extra.replyToId) body.replyToId = extra.replyToId;
   let data;
@@ -847,9 +869,13 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
           target: rec,
           result: usedServerRoute ? { route: "server" } : {},
           delivery: "accepted",
+          clientNonce: body.clientNonce,
           messageId: verification.messageId,
           verification: { ...verification, recoveredFromError: true },
         };
+      }
+      if (verification.status === "rejected") {
+        throw serverStatusRejectedError(verification, rec, body.clientNonce);
       }
     }
     const error = delivery === "unknown" && err instanceof Error && !/delivery unknown/.test(err.message)
@@ -857,6 +883,7 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
       : err;
     if (error && error.delivery == null) error.delivery = delivery;
     if (error && error.targetId == null) error.targetId = rec.id;
+    if (error && error.clientNonce == null) error.clientNonce = body.clientNonce;
     if (error && verification !== undefined) error.verification = verification;
     if (error !== err) error.message += " (delivery unknown; check the thread before resending)";
     throw error;
@@ -874,6 +901,8 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
     });
     if (verification.status === "delivered") {
       messageId = verification.messageId;
+    } else if (verification.status === "rejected") {
+      throw serverStatusRejectedError(verification, rec, body.clientNonce);
     }
   }
   // Only a confirmed receipt counts as accepted; anything else is unknown, never a silent accept.
@@ -882,12 +911,32 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
     target: rec,
     result: data && typeof data === "object" ? data : {},
     delivery: messageId ? "accepted" : "unknown",
+    clientNonce: body.clientNonce,
     ...(messageId ? { messageId } : {}),
     ...(verification !== undefined ? { verification } : {}),
   };
 }
 
 const DEFAULT_VERIFY_DELAYS_MS = [150, 350];
+const DEFAULT_SERVER_VERIFY_DELAYS_MS = [150, 350, 700];
+
+function serverStatusRejectedError(verification, rec, clientNonce) {
+  const detail = verification.rejectionCode ? `: ${verification.rejectionCode}` : "";
+  const err = new GatewayError(
+    `SendGrokBotUserMessage rejected${detail}`,
+    {
+      method: "GetGrokBotSendStatus",
+      code: verification.rejectionCode,
+      reason: "server-send-rejected",
+      hint: "The backend reported the message as rejected (not delivered; inspect the rejection code before retrying).",
+    },
+  );
+  err.delivery = "rejected";
+  err.targetId = rec.id;
+  err.clientNonce = clientNonce;
+  err.verification = verification;
+  return err;
+}
 
 function sleepWithSignal(ms, signal) {
   if (ms <= 0 || signal?.aborted) return Promise.resolve();
@@ -916,26 +965,111 @@ function entryMatchesNonce(entry, clientNonce) {
   return false;
 }
 
-async function verifySendDelivery(session, agentId, clientNonce, { signal, delaysMs = DEFAULT_VERIFY_DELAYS_MS, serverCredentials = null } = {}) {
-  const transcriptCheck = await verifySendInTranscript(session, agentId, clientNonce, { signal, delaysMs });
-  if (transcriptCheck.status === "delivered" || !serverCredentials || signal?.aborted) {
-    return transcriptCheck;
+// Read-only bounded polling of GetGrokBotSendStatus for server-routed (temporal) sends.
+// Handles ACCEPTED, REJECTED, bounded PENDING retries, and NOT_FOUND / unavailable fallback.
+async function verifySendInServerStatus(serverCredentials, agentId, clientNonce, { signal, delaysMs = DEFAULT_SERVER_VERIFY_DELAYS_MS } = {}) {
+  const schedule = [0, ...(Array.isArray(delaysMs) ? delaysMs : [])];
+  let attempts = 0;
+  let lastStatus = null;
+  for (const delay of schedule) {
+    if (signal?.aborted) {
+      return { outcome: "aborted", attempts };
+    }
+    if (delay > 0) {
+      await sleepWithSignal(delay, signal);
+      if (signal?.aborted) {
+        return { outcome: "aborted", attempts };
+      }
+    }
+    attempts += 1;
+    try {
+      const statusResult = await getServerSendStatus(serverCredentials, { agentId, messageId: clientNonce }, { signal });
+      lastStatus = statusResult.status;
+      if (statusResult.status === "accepted") {
+        return {
+          outcome: "delivered",
+          verification: {
+            status: "delivered",
+            checked: true,
+            method: "sendStatus",
+            messageId: statusResult.echoEntryId || clientNonce,
+            attempts,
+          },
+        };
+      }
+      if (statusResult.status === "rejected") {
+        return {
+          outcome: "rejected",
+          verification: {
+            status: "rejected",
+            checked: true,
+            method: "sendStatus",
+            attempts,
+            reason: "server-rejected",
+            ...(statusResult.rejectionCode ? { rejectionCode: statusResult.rejectionCode } : {}),
+          },
+        };
+      }
+      if (statusResult.status === "pending") {
+        continue;
+      }
+      // "not-found" or "unknown-durability" -> fall back to transcript tail check.
+      return { outcome: "fallback", attempts, lastStatus: statusResult.status };
+    } catch {
+      if (signal?.aborted) {
+        return { outcome: "aborted", attempts };
+      }
+      // Best-effort read-only check; fall back to transcript tail when unavailable.
+      return { outcome: "fallback", attempts, lastStatus: "error" };
+    }
   }
-  try {
-    const statusResult = await getServerSendStatus(serverCredentials, { agentId, messageId: clientNonce }, { signal });
-    if (statusResult.status === "accepted") {
-      return {
-        status: "delivered",
+  if (lastStatus === "pending") {
+    return {
+      outcome: "pending-exhausted",
+      verification: {
+        status: "unknown",
         checked: true,
         method: "sendStatus",
-        messageId: statusResult.echoEntryId || clientNonce,
-        attempts: transcriptCheck.attempts + 1,
+        attempts,
+        reason: "server-pending",
+      },
+    };
+  }
+  return { outcome: "fallback", attempts, lastStatus };
+}
+
+async function verifySendDelivery(session, agentId, clientNonce, { signal, delaysMs, serverCredentials = null } = {}) {
+  let priorAttempts = 0;
+  if (serverCredentials && !signal?.aborted) {
+    const serverCheck = await verifySendInServerStatus(serverCredentials, agentId, clientNonce, {
+      signal,
+      delaysMs: delaysMs !== undefined ? delaysMs : DEFAULT_SERVER_VERIFY_DELAYS_MS,
+    });
+    if (
+      serverCheck.outcome === "delivered" ||
+      serverCheck.outcome === "rejected" ||
+      serverCheck.outcome === "pending-exhausted"
+    ) {
+      return serverCheck.verification;
+    }
+    if (serverCheck.outcome === "aborted") {
+      return {
+        status: "unknown",
+        checked: true,
+        method: "sendStatus",
+        attempts: serverCheck.attempts,
+        reason: "aborted",
       };
     }
-  } catch {
-    // Best-effort read-only check; preserve transcriptCheck outcome on failure.
+    priorAttempts = serverCheck.attempts;
   }
-  return transcriptCheck;
+  const transcriptCheck = await verifySendInTranscript(session, agentId, clientNonce, {
+    signal,
+    delaysMs: delaysMs !== undefined ? delaysMs : DEFAULT_VERIFY_DELAYS_MS,
+  });
+  return priorAttempts > 0
+    ? { ...transcriptCheck, attempts: priorAttempts + transcriptCheck.attempts }
+    : transcriptCheck;
 }
 
 // Best effort: polls getAgentTranscriptTail with bounded delays looking for our clientNonce.
@@ -944,15 +1078,17 @@ async function verifySendInTranscript(session, agentId, clientNonce, { signal, d
   const schedule = [0, ...(Array.isArray(delaysMs) ? delaysMs : [])];
   let attempts = 0;
   let readFailed = false;
-  for (const delay of schedule) {
+  for (let i = 0; i < schedule.length; i += 1) {
+    const delay = schedule[i];
     if (signal?.aborted) break;
     if (delay > 0) {
       await sleepWithSignal(delay, signal);
       if (signal?.aborted) break;
     }
     attempts += 1;
+    const limit = i === schedule.length - 1 && schedule.length > 1 ? 100 : 50;
     try {
-      const data = await gatewayCall(session, "getAgentTranscriptTail", { id: agentId, limit: 20 }, { signal });
+      const data = await gatewayCall(session, "getAgentTranscriptTail", { id: agentId, limit }, { signal });
       const entries = data && Array.isArray(data.entries) ? data.entries : [];
       const hit = entries.find((e) => entryMatchesNonce(e, clientNonce));
       if (hit) {
@@ -1010,4 +1146,106 @@ export async function respondGrokApproval(session, ref, input) {
     resolution: local ? (decision === "accept" ? "allow-once" : "deny") : (decision === "accept" ? "approved" : "denied"),
   });
   return { target, entryId, requestId, decision, delivery: "accepted" };
+}
+
+const PROBE_TIMEOUT_MS = 10_000;
+
+function probeDeadline(signal, timeoutMs = PROBE_TIMEOUT_MS) {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
+// Strictly read-only live gateway health and roster probe (never sends messages).
+export async function probeGateway({ signal, appSessionOptions, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+  const connectStart = Date.now();
+  let session;
+  try {
+    session = await connectGateway({ signal, appSessionOptions });
+  } catch (error) {
+    return {
+      ok: false,
+      connected: false,
+      connectMs: Date.now() - connectStart,
+      error: redactSecrets(error instanceof Error ? error.message : String(error)),
+      ...(error && typeof error === "object" && typeof error.code === "string" ? { code: error.code } : {}),
+      ...(error && typeof error === "object" && typeof error.reason === "string" ? { reason: error.reason } : {}),
+      ...(error && typeof error === "object" && typeof error.status === "number" ? { status: error.status } : {}),
+      ...(error && typeof error === "object" && typeof error.hint === "string" ? { hint: error.hint } : {}),
+    };
+  }
+  const connectMs = Date.now() - connectStart;
+
+  const healthStart = Date.now();
+  let health;
+  try {
+    const base = assertAllowedCredentialUrl(session.gatewayUrl, { kind: "gateway" });
+    const headers = { ...requestHeaders(session) };
+    delete headers["content-type"];
+    const res = await fetch(`${base}/health`, {
+      method: "GET",
+      redirect: "error",
+      signal: probeDeadline(signal, timeoutMs),
+      headers,
+    });
+    const text = await readTextCapped(res, 65536).catch(() => "");
+    const latencyMs = Date.now() - healthStart;
+    if (res.ok) {
+      health = { ok: true, status: res.status, latencyMs };
+    } else {
+      const classified = classifyHttpFailure("health", res.status, res.headers, text);
+      health = {
+        ok: false,
+        status: res.status,
+        latencyMs,
+        ...(classified.reason ? { reason: classified.reason } : {}),
+        ...(classified.hint ? { hint: classified.hint } : {}),
+      };
+    }
+  } catch (error) {
+    health = {
+      ok: false,
+      latencyMs: Date.now() - healthStart,
+      error: redactSecrets(error instanceof Error ? error.message : String(error)),
+    };
+  }
+
+  const listStart = Date.now();
+  let listResult;
+  try {
+    const agents = await listAgents(session, { signal: probeDeadline(signal, timeoutMs) });
+    const latencyMs = Date.now() - listStart;
+    const bots = agents.filter((a) => !a.isGroup);
+    const groups = agents.filter((a) => a.isGroup);
+    const harnesses = {};
+    for (const bot of bots) {
+      const key = bot.harness || "unknown";
+      harnesses[key] = (harnesses[key] || 0) + 1;
+    }
+    listResult = {
+      ok: true,
+      latencyMs,
+      total: agents.length,
+      bots: bots.length,
+      groups: groups.length,
+      harnesses,
+    };
+  } catch (error) {
+    listResult = {
+      ok: false,
+      latencyMs: Date.now() - listStart,
+      error: redactSecrets(error instanceof Error ? error.message : String(error)),
+      ...(error && typeof error === "object" && typeof error.code === "string" ? { code: error.code } : {}),
+      ...(error && typeof error === "object" && typeof error.reason === "string" ? { reason: error.reason } : {}),
+      ...(error && typeof error === "object" && typeof error.status === "number" ? { status: error.status } : {}),
+      ...(error && typeof error === "object" && typeof error.hint === "string" ? { hint: error.hint } : {}),
+    };
+  }
+
+  return {
+    ok: Boolean(listResult.ok),
+    connected: true,
+    connectMs,
+    health,
+    listAgents: listResult,
+  };
 }

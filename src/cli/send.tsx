@@ -27,6 +27,10 @@ export const config = {
       replyMode: { type: 'string', enum: ['auto', 'manual'] },
       codexThreadId: { type: 'string' },
       bindingId: { type: 'string' },
+      clientNonce: {
+        description: 'Caller-supplied idempotency nonce (defaults to envelopeId; reused only on explicit caller retry, never auto-resent)',
+        type: 'string',
+      },
       expectedCwd: { type: 'string' },
       requestId: { type: 'string' },
       correlationId: {
@@ -70,6 +74,7 @@ export const inputSchema = backendFlagsSchema
   .extend({
     ...routeFields,
     replyMode: z.enum(['auto', 'manual']).optional(),
+    clientNonce: z.string().trim().min(1).max(128).optional(),
     correlationId: z.string().min(1).optional(),
     envelope: z.boolean().default(false),
     historyDir: z.string().min(1).optional(),
@@ -88,14 +93,16 @@ const verificationSchema = z
     checked: z.boolean(),
     messageId: z.string().optional(),
     method: z.enum(['clientNonce', 'sendStatus']).optional(),
-    reason: z.enum(['aborted', 'nonce-not-found', 'transcript-read-failed']).optional(),
+    reason: z.enum(['aborted', 'nonce-not-found', 'transcript-read-failed', 'server-pending', 'server-rejected']).optional(),
     recoveredFromError: z.boolean().optional(),
-    status: z.enum(['delivered', 'unknown']),
+    rejectionCode: z.string().optional(),
+    status: z.enum(['delivered', 'rejected', 'unknown']),
   })
   .strict();
 
 const receiptSchema = z
   .object({
+    clientNonce: z.string(),
     correlationId: z.string(),
     delivery: z.enum(['accepted', 'unknown']),
     envelopeId: z.string(),
@@ -129,7 +136,8 @@ const deliver = async (
     replyTo: input.replyTo,
   });
   const message = input.message.join(' ').trim();
-  const backend = await openBackendFromInput(input);
+  const clientNonce = input.clientNonce ?? envelope.messageId;
+  const backend = await openBackendFromInput(input, { requiresGateway: true });
   // Inside a Codex terminal ($CODEX_THREAD_ID is set) say which thread is asking and how to answer.
   const out = await backend.send(
     input.target,
@@ -137,7 +145,11 @@ const deliver = async (
       threadId: envCodexThreadId(),
       cwd: input.expectedCwd ?? process.cwd(),
     }),
-    input.verify ? { verify: true } : undefined,
+    {
+      clientNonce,
+      ...(input.replyTo ? { replyToId: input.replyTo } : {}),
+      ...(input.verify ? { verify: true } : {}),
+    },
   );
   saveHistory(out, {
     dir: input.historyDir,
@@ -154,6 +166,7 @@ const deliver = async (
       out.delivery === 'accepted'
         ? ('accepted' as const)
         : ('unknown' as const),
+    clientNonce: typeof out.clientNonce === 'string' ? out.clientNonce : clientNonce,
     ...(typeof out.messageId === 'string' ? { messageId: out.messageId } : {}),
     ...(out.verification ? { verification: verificationSchema.parse(out.verification) } : {}),
     envelopeId: envelope.messageId,
@@ -204,8 +217,8 @@ export default async function send({
   const text =
     value.exitCode === 0
       ? value.delivery === 'unknown'
-        ? `Sent to ${value.kind} ${value.name} (${value.id}); delivery unknown (check the thread before resending); envelope ${value.envelopeId}`
-        : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? (value.verification.method === 'sendStatus' ? ' (verified via server send status)' : ' (verified in thread)') : ''}; envelope ${value.envelopeId}`
+        ? `Sent to ${value.kind} ${value.name} (${value.id}); delivery unknown (check the thread before resending); envelope ${value.envelopeId}; nonce ${value.clientNonce}`
+        : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? (value.verification.method === 'sendStatus' ? ' (verified via server send status)' : ' (verified in thread)') : ''}; envelope ${value.envelopeId}; nonce ${value.clientNonce}`
       : value.error;
   return (
     <Agent.Result value={value}>

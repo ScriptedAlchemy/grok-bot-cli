@@ -7,8 +7,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
-import { grokBotGatewayDescriptorPath } from "../src/core/app-session.js";
-import { connectGateway, hasGatewayAuth, listAgents } from "../src/core/gateway.js";
+import { GATEWAY_DESCRIPTOR_TTL_MS, grokBotGatewayDescriptorPath } from "../src/core/app-session.js";
+import { connectGateway, hasGatewayAuth, listAgents, probeGateway } from "../src/core/gateway.js";
 
 async function withEnv(values, fn) {
   const prev = {};
@@ -281,4 +281,195 @@ test("gatewayCall classifies HTTP 404, 401/403, 417 pod_hibernated, and 500 with
       return true;
     });
   }
+});
+
+function encryptLinuxBasicText(value) {
+  const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+  const cipher = crypto.createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 32));
+  return Buffer.concat([Buffer.from("v10"), cipher.update(value, "utf8"), cipher.final()]).toString("base64");
+}
+
+function writeLinuxCredentials(configDir, accountKey = "acct-1", accessToken = "desktop-token", teamId = "42") {
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(
+    join(configDir, "sand-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      "cursor-accounts": JSON.stringify({
+        active: accountKey,
+        accounts: {
+          [accountKey]: {
+            "cursor-access-token": encryptLinuxBasicText(accessToken),
+            ...(teamId ? { "cursor-selected-team-id": encryptLinuxBasicText(teamId) } : {}),
+          },
+        },
+      }),
+    }),
+  );
+}
+
+test("EMPTY_ENTRIES and expired descriptors fall back to sand-secrets.json EnsureSandBox reconnect", async (t) => {
+  const scenarios = [
+    {
+      name: "EMPTY_ENTRIES",
+      wrapped: { version: 4, entries: {} },
+    },
+    {
+      name: "savedAtMs TTL expired",
+      wrapped: {
+        version: 4,
+        entries: {
+          "acct-1": {
+            savedAtMs: Date.now() - GATEWAY_DESCRIPTOR_TTL_MS - 60_000,
+            encrypted: encryptLinuxBasicText(JSON.stringify({ baseUrl: "http://127.0.0.1:1399", token: "stale" })),
+          },
+        },
+      },
+    },
+    {
+      name: "authorizationRefreshAtMs elapsed",
+      wrapped: {
+        version: 4,
+        entries: {
+          "acct-1": {
+            savedAtMs: Date.now() - 1_000,
+            encrypted: encryptLinuxBasicText(
+              JSON.stringify({
+                baseUrl: "http://127.0.0.1:1399",
+                token: "stale",
+                authorizationRefreshAtMs: Date.now() - 500,
+              }),
+            ),
+          },
+        },
+      },
+    },
+  ];
+
+  for (const s of scenarios) {
+    const home = mkdtempSync(join(tmpdir(), "gbot-heal-"));
+    const configDir = join(home, ".config/Grok Bot");
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, "gateway-descriptor.json"), JSON.stringify(s.wrapped));
+    writeLinuxCredentials(configDir);
+
+    const calls = [];
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      calls.push({ url: String(url), headers: options.headers });
+      return new Response(
+        JSON.stringify({ gatewayUrl: "http://127.0.0.1:1345", gatewayToken: "healed-token" }),
+        { status: 200 },
+      );
+    });
+
+    await withEnv(
+      {
+        GROK_BOT_TEST: "1",
+        CURSOR_ACCESS_TOKEN: null,
+        CURSOR_API_BASE_URL: "http://127.0.0.1:1340",
+        GROK_BOT_GATEWAY_URL: null,
+        GROK_BOT_GATEWAY_TOKEN: null,
+      },
+      async () => {
+        const session = await connectGateway({
+          appSessionOptions: { platform: "linux", home, env: { XDG_CONFIG_HOME: join(home, ".config") } },
+        });
+        assert.equal(session.gatewayUrl, "http://127.0.0.1:1345", s.name);
+        assert.equal(session.gatewayToken, "healed-token", s.name);
+        assert.equal(calls.length, 1, s.name);
+        assert.match(calls[0].url, /EnsureSandBox/, s.name);
+        assert.equal(calls[0].headers.authorization, "Bearer desktop-token", s.name);
+        assert.equal(calls[0].headers["x-cursor-team-id"], "42", s.name);
+      },
+    );
+  }
+});
+
+test("expired descriptor without sand-secrets or CURSOR_ACCESS_TOKEN surfaces descriptor-expired error", async () => {
+  const home = mkdtempSync(join(tmpdir(), "gbot-expired-no-creds-"));
+  const configDir = join(home, ".config/Grok Bot");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(
+    join(configDir, "gateway-descriptor.json"),
+    JSON.stringify({
+      version: 4,
+      entries: {
+        primary: {
+          savedAtMs: Date.now() - GATEWAY_DESCRIPTOR_TTL_MS - 10_000,
+          encrypted: encryptLinuxBasicText(JSON.stringify({ baseUrl: "http://127.0.0.1:1399", token: "stale" })),
+        },
+      },
+    }),
+  );
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      CURSOR_ACCESS_TOKEN: null,
+      GROK_BOT_GATEWAY_URL: null,
+      GROK_BOT_GATEWAY_TOKEN: null,
+    },
+    async () => {
+      await assert.rejects(
+        connectGateway({
+          appSessionOptions: { platform: "linux", home, env: { XDG_CONFIG_HOME: join(home, ".config") } },
+        }),
+        (error) => {
+          assert.equal(error.name, "GatewayError");
+          assert.equal(error.code, "EXPIRED_DESCRIPTOR");
+          assert.equal(error.reason, "descriptor-expired");
+          assert.match(error.hint, /stale\/expired/i);
+          return true;
+        },
+      );
+    },
+  );
+});
+
+test("probeGateway runs read-only /health and listAgents checks with harness counts", async (t) => {
+  const seen = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    seen.push({ url: String(url), method: options.method });
+    if (String(url).endsWith("/health")) {
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    }
+    if (String(url).endsWith("/api/listAgents")) {
+      return new Response(
+        JSON.stringify({
+          agents: [
+            { id: "b1", name: "BoxBot", harness: "box" },
+            { id: "b2", name: "TemporalBot", harness: "temporal" },
+            { id: "g1", name: "Team", isGroup: true, memberIds: ["b1", "b2"] },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      GROK_BOT_GATEWAY_URL: "http://127.0.0.1:1341",
+      GROK_BOT_GATEWAY_TOKEN: "probe-secret-token",
+    },
+    async () => {
+      const result = await probeGateway();
+      assert.equal(result.ok, true);
+      assert.equal(result.connected, true);
+      assert.equal(result.health.ok, true);
+      assert.equal(result.health.status, 200);
+      assert.equal(result.listAgents.ok, true);
+      assert.equal(result.listAgents.total, 3);
+      assert.equal(result.listAgents.bots, 2);
+      assert.equal(result.listAgents.groups, 1);
+      assert.deepEqual(result.listAgents.harnesses, { box: 1, temporal: 1 });
+      assert.equal(JSON.stringify(result).includes("probe-secret-token"), false);
+    },
+  );
+  assert.deepEqual(
+    seen.map((s) => `${s.method} ${new URL(s.url).pathname}`),
+    ["GET /health", "POST /api/listAgents"],
+  );
 });

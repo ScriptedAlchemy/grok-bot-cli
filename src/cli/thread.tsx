@@ -48,7 +48,7 @@ export const inputSchema = backendFlagsSchema
 export const resultSchema = z.record(z.string(), z.json());
 
 export default async function thread({ input }: CliRouteProps<typeof inputSchema>) {
-  const backend = await openBackendFromInput(input);
+  const backend = await openBackendFromInput(input, { requiresGateway: true });
   if (input.root !== undefined) {
     const rooted = await backend.thread(input.target, input.root);
     const entries = transcriptEntries(rooted.thread);

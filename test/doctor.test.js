@@ -1,13 +1,18 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
+import { promisify } from "node:util";
 
-import { grokBotGatewayDescriptorPath } from "../src/core/app-session.js";
+import { GATEWAY_DESCRIPTOR_TTL_MS, grokBotGatewayDescriptorPath } from "../src/core/app-session.js";
+
+const execFileAsync = promisify(execFile);
 
 const CLI = fileURLToPath(new URL("../dist/bin/gbot.mjs", import.meta.url));
 
@@ -116,7 +121,7 @@ test("doctor reports usable v4 descriptor savedAt timestamp and version on Linux
   const env = cleanDoctorEnv(fixtureHome);
   const descriptorPath = grokBotGatewayDescriptorPath(fixtureHome, "linux", env);
   mkdirSync(dirname(descriptorPath), { recursive: true });
-  const savedAtMs = 1_795_000_000_000;
+  const savedAtMs = Date.now() - 60_000;
   const encrypted = encryptLinuxV10(JSON.stringify({
     baseUrl: "https://box.cursorvm.com",
     token: "super-secret-gateway-token",
@@ -160,4 +165,108 @@ test("doctor reports unsupported descriptor version 5 with upgrade hint", {
   assert.equal(payload.grokBotAppSession.code, "UNSUPPORTED_VERSION");
   assert.equal(payload.grokBotAppSession.version, 5);
   assert.match(payload.grokBotAppSession.hint, /Upgrade grok-bot-cli/i);
+});
+
+test("doctor reports stale/expired descriptor and active app-credentials fallback when sand-secrets.json is usable", {
+  skip: process.platform !== "linux" && "Linux basic_text v10 fixture",
+}, () => {
+  const fixtureHome = mkdtempSync(join(tmpdir(), "gbot-doctor-stale-"));
+  const env = cleanDoctorEnv(fixtureHome);
+  const descriptorPath = grokBotGatewayDescriptorPath(fixtureHome, "linux", env);
+  const appDir = dirname(descriptorPath);
+  mkdirSync(appDir, { recursive: true });
+  const staleSavedAtMs = Date.now() - GATEWAY_DESCRIPTOR_TTL_MS - 60_000;
+  writeFileSync(descriptorPath, JSON.stringify({
+    version: 4,
+    entries: {
+      "acct-1": {
+        savedAtMs: staleSavedAtMs,
+        encrypted: encryptLinuxV10(JSON.stringify({ baseUrl: "https://box.cursorvm.com", token: "stale-tok" })),
+      },
+    },
+  }));
+  writeFileSync(join(appDir, "sand-secrets.json"), JSON.stringify({
+    version: 1,
+    "cursor-accounts": JSON.stringify({
+      active: "acct-1",
+      accounts: { "acct-1": { "cursor-access-token": encryptLinuxV10("acct-tok") } },
+    }),
+  }));
+
+  const jsonRes = runDoctor(env, ["doctor", "--json"]);
+  assert.equal(jsonRes.status, 0, jsonRes.stderr);
+  const payload = JSON.parse(jsonRes.stdout);
+  assert.equal(payload.grokBotAppSession.usable, false);
+  assert.equal(payload.grokBotAppSession.stale, true);
+  assert.equal(payload.grokBotAppSession.code, "EXPIRED_DESCRIPTOR");
+  assert.equal(payload.grokBotAppCredentials.usable, true);
+  assert.equal(payload.authSources.active, "app-credentials");
+
+  const textRes = runDoctor(env, ["doctor"]);
+  assert.equal(textRes.status, 0, textRes.stderr);
+  assert.match(textRes.stdout, /EXPIRED_DESCRIPTOR/);
+  assert.match(textRes.stdout, /stale/);
+  assert.match(textRes.stdout, /active: app-credentials/);
+});
+
+test("doctor --probe checks live /health and listAgents read-only and reports harness breakdown", async (t) => {
+  const seen = [];
+  const server = createServer((req, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/health") {
+      res.end(JSON.stringify({ status: "ok" }));
+      return;
+    }
+    if (req.url === "/api/listAgents") {
+      res.end(JSON.stringify({
+        agents: [
+          { id: "bot-1", name: "Grok Bot", harness: "temporal" },
+          { id: "bot-2", name: "Builder", harness: "box" },
+          { id: "grp-1", name: "Ops", isGroup: true, memberIds: ["bot-1", "bot-2"] },
+        ],
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ error: "unexpected" }));
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const fixtureHome = mkdtempSync(join(tmpdir(), "gbot-doctor-probe-"));
+  const env = cleanDoctorEnv(fixtureHome, {
+    GROK_BOT_TEST: "1",
+    GROK_BOT_GATEWAY_URL: `http://127.0.0.1:${server.address().port}`,
+    GROK_BOT_GATEWAY_TOKEN: "doctor-probe-secret",
+  });
+
+  const jsonRes = await execFileAsync(process.execPath, [CLI, "doctor", "--probe", "--json"], {
+    encoding: "utf8",
+    env,
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  const payload = JSON.parse(jsonRes.stdout);
+  assert.equal(payload.probe.ok, true);
+  assert.equal(payload.probe.connected, true);
+  assert.equal(payload.probe.health.ok, true);
+  assert.equal(payload.probe.health.status, 200);
+  assert.equal(payload.probe.listAgents.ok, true);
+  assert.equal(payload.probe.listAgents.bots, 2);
+  assert.equal(payload.probe.listAgents.groups, 1);
+  assert.deepEqual(payload.probe.listAgents.harnesses, { temporal: 1, box: 1 });
+  assert.equal(jsonRes.stdout.includes("doctor-probe-secret"), false);
+
+  const textRes = await execFileAsync(process.execPath, [CLI, "doctor", "--probe"], {
+    encoding: "utf8",
+    env,
+    timeout: 20_000,
+    windowsHide: true,
+  });
+  assert.match(textRes.stdout, /live probe: ok/);
+  assert.match(textRes.stdout, /health: ok \(200,/);
+  assert.match(textRes.stdout, /listAgents: ok \(.*, 2 bots, 1 groups; harnesses: temporal=1, box=1\)/);
+  assert.equal(seen.some((req) => req.includes("sendPrompt")), false);
 });

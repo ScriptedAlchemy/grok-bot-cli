@@ -31,13 +31,17 @@ const redactBackendErrors = <T extends object>(backend: T): T =>
     },
   });
 
-export const openBackendFromInput = async (input: {
-  readonly dir?: string;
-  readonly files?: boolean;
-  readonly gateway?: boolean;
-}) => withRedactedErrors(async () => redactBackendErrors(await openBackend({
+export const openBackendFromInput = async (
+  input: {
+    readonly dir?: string;
+    readonly files?: boolean;
+    readonly gateway?: boolean;
+  },
+  options: { readonly requiresGateway?: boolean } = {},
+) => withRedactedErrors(async () => redactBackendErrors(await openBackend({
   files: Boolean(input.files),
   gateway: Boolean(input.gateway),
+  requiresGateway: Boolean(options.requiresGateway),
   root: input.dir,
 })));
 
@@ -52,6 +56,7 @@ export const agentSummarySchema = z.object({
   avatarColor: z.string().optional(),
   avatarShape: z.string().optional(),
   description: z.string().optional(),
+  harness: z.string().optional(),
   hiddenFromSidebar: z.boolean().optional(),
   id: z.string(),
   kind: z.enum(['bot', 'group']),

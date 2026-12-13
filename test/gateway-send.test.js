@@ -38,6 +38,7 @@ test("test mode: a loopback gateway is served, a live gateway host is refused be
     target: { id: "bot-1", name: "General", title: "", description: "", avatarShape: "", avatarColor: "", isGroup: false, memberIds: [] },
     result: { messageId: "m-loop" },
     delivery: "accepted",
+    clientNonce: received[1].body.clientNonce,
     messageId: "m-loop",
   });
   assert.deepEqual(received.map((r) => r.url), ["/api/listAgents", "/api/sendPrompt"]);
@@ -624,4 +625,272 @@ test("sendPrompt with verify:true recovers uncertain SendGrokBotUserMessage 502 
     },
   );
   assert.equal(serverCalls, 1, "SendGrokBotUserMessage must never be retried");
+});
+
+test("sendPrompt forwards replyToId and caller-supplied clientNonce on box and temporal paths", async (t) => {
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    const body = init?.body ? JSON.parse(init.body) : {};
+    sent.push({ url: u, body });
+    if (u.endsWith("/api/listAgents")) {
+      return new Response(
+        JSON.stringify({
+          agents: [
+            { id: "bot-box", name: "BoxBot", harness: "box" },
+            { id: "bot-srv", name: "ServerBot", harness: "temporal" },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/api/sendPrompt")) {
+      return new Response(JSON.stringify({ messageId: "box-m-1" }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      return new Response(
+        JSON.stringify({ dispatched: true, delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL" }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      return new Response(
+        JSON.stringify({ status: "GROK_BOT_SEND_STATUS_ACCEPTED", echoEntryId: "srv-m-1" }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      const boxOut = await sendPrompt(session, "BoxBot", "hello box", {
+        replyToId: "parent-box-1",
+        clientNonce: "caller-nonce-box",
+      });
+      assert.equal(boxOut.delivery, "accepted");
+      assert.equal(boxOut.clientNonce, "caller-nonce-box");
+
+      const srvOut = await sendPrompt(session, "ServerBot", "hello temporal", {
+        replyToId: "parent-srv-1",
+        clientNonce: "caller-nonce-srv",
+        verifyDelaysMs: [],
+      });
+      assert.equal(srvOut.delivery, "accepted");
+      assert.equal(srvOut.clientNonce, "caller-nonce-srv");
+      assert.equal(srvOut.messageId, "srv-m-1");
+    },
+  );
+
+  const boxCall = sent.find((c) => c.url.endsWith("/api/sendPrompt"));
+  assert.equal(boxCall.body.replyToId, "parent-box-1");
+  assert.equal(boxCall.body.clientNonce, "caller-nonce-box");
+
+  const srvCall = sent.find((c) => c.url.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage"));
+  assert.equal(srvCall.body.replyToId, "parent-srv-1");
+  assert.equal(srvCall.body.messageId, "caller-nonce-srv");
+  assert.equal(
+    sent.filter((c) => c.url.endsWith("/api/getAgentTranscriptTail")).length,
+    0,
+    "temporal verification must check GetGrokBotSendStatus first without polling box transcript",
+  );
+});
+
+test("temporal verifySendDelivery polls PENDING with bounded backoff until ACCEPTED without resending or calling box tail", async (t) => {
+  let sendCalls = 0;
+  let statusCalls = 0;
+  let tailCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) {
+      return new Response(JSON.stringify({ agents: [{ id: "bot-t", name: "T", harness: "temporal" }] }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      sendCalls += 1;
+      return new Response(JSON.stringify({ dispatched: true, delivery: "ACCEPTED_TEMPORAL" }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      statusCalls += 1;
+      if (statusCalls < 3) {
+        return new Response(JSON.stringify({ status: "GROK_BOT_SEND_STATUS_PENDING" }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ status: "GROK_BOT_SEND_STATUS_ACCEPTED", echoEntryId: "echo-after-pending" }), { status: 200 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      const out = await sendPrompt(session, "T", "wait pending", {
+        clientNonce: "nonce-pending-ok",
+        verifyDelaysMs: [1, 1],
+      });
+      assert.equal(out.delivery, "accepted");
+      assert.equal(out.messageId, "echo-after-pending");
+      assert.equal(out.clientNonce, "nonce-pending-ok");
+      assert.deepEqual(out.verification, {
+        status: "delivered",
+        checked: true,
+        method: "sendStatus",
+        messageId: "echo-after-pending",
+        attempts: 3,
+      });
+    },
+  );
+  assert.equal(sendCalls, 1, "must never auto-resend while polling PENDING");
+  assert.equal(statusCalls, 3);
+  assert.equal(tailCalls, 0);
+});
+
+test("temporal verifySendDelivery returns unknown (server-pending) when bounded PENDING retries are exhausted", async (t) => {
+  let sendCalls = 0;
+  let statusCalls = 0;
+  let tailCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) {
+      return new Response(JSON.stringify({ agents: [{ id: "bot-t", name: "T", harness: "temporal" }] }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      sendCalls += 1;
+      return new Response(JSON.stringify({ dispatched: true, delivery: "ACCEPTED_TEMPORAL" }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      statusCalls += 1;
+      return new Response(JSON.stringify({ status: 4 }), { status: 200 }); // PENDING
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      const out = await sendPrompt(session, "T", "still pending", {
+        clientNonce: "nonce-pending-timeout",
+        verifyDelaysMs: [1],
+      });
+      assert.equal(out.delivery, "unknown");
+      assert.equal(out.messageId, undefined);
+      assert.equal(out.clientNonce, "nonce-pending-timeout");
+      assert.deepEqual(out.verification, {
+        status: "unknown",
+        checked: true,
+        method: "sendStatus",
+        attempts: 2,
+        reason: "server-pending",
+      });
+    },
+  );
+  assert.equal(sendCalls, 1);
+  assert.equal(statusCalls, 2);
+  assert.equal(tailCalls, 0);
+});
+
+test("temporal verifySendDelivery fails explicitly when GetGrokBotSendStatus returns REJECTED", async (t) => {
+  let sendCalls = 0;
+  let tailCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) {
+      return new Response(JSON.stringify({ agents: [{ id: "bot-t", name: "T", harness: "temporal" }] }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      sendCalls += 1;
+      return new Response(JSON.stringify({ dispatched: true, delivery: "ACCEPTED_TEMPORAL" }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      return new Response(
+        JSON.stringify({ status: "GROK_BOT_SEND_STATUS_REJECTED", rejectionCode: "send/quota-exceeded" }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      await assert.rejects(
+        sendPrompt(session, "T", "rejected send", { clientNonce: "nonce-rejected", verifyDelaysMs: [1] }),
+        (error) => {
+          assert.equal(error.name, "GatewayError");
+          assert.equal(error.delivery, "rejected");
+          assert.equal(error.reason, "server-send-rejected");
+          assert.equal(error.code, "send/quota-exceeded");
+          assert.equal(error.clientNonce, "nonce-rejected");
+          assert.equal(error.targetId, "bot-t");
+          assert.deepEqual(error.verification, {
+            status: "rejected",
+            checked: true,
+            method: "sendStatus",
+            attempts: 1,
+            reason: "server-rejected",
+            rejectionCode: "send/quota-exceeded",
+          });
+          return true;
+        },
+      );
+    },
+  );
+  assert.equal(sendCalls, 1);
+  assert.equal(tailCalls, 0);
+});
+
+test("temporal verifySendDelivery falls back to box transcript tail when GetGrokBotSendStatus returns NOT_FOUND", async (t) => {
+  const order = [];
+  const tailLimits = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    const body = init?.body ? JSON.parse(init.body) : {};
+    if (u.endsWith("/api/listAgents")) {
+      return new Response(JSON.stringify({ agents: [{ id: "bot-t", name: "T", harness: "temporal" }] }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      order.push("send");
+      return new Response(JSON.stringify({ dispatched: true, delivery: "ACCEPTED_TEMPORAL" }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      order.push("status");
+      return new Response(JSON.stringify({ status: "GROK_BOT_SEND_STATUS_NOT_FOUND" }), { status: 200 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      order.push("tail");
+      tailLimits.push(body.limit);
+      const entries = tailLimits.length < 2
+        ? [{ id: "older", clientNonce: "other" }]
+        : [{ id: "echo-tail-99", clientNonce: "nonce-not-found-fallback" }];
+      return new Response(JSON.stringify({ entries }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      const out = await sendPrompt(session, "T", "fallback test", {
+        clientNonce: "nonce-not-found-fallback",
+        verifyDelaysMs: [1],
+      });
+      assert.equal(out.delivery, "accepted");
+      assert.equal(out.messageId, "echo-tail-99");
+      assert.equal(out.verification.method, "clientNonce");
+      assert.equal(out.verification.attempts, 3);
+    },
+  );
+  assert.deepEqual(order, ["send", "status", "tail", "tail"]);
+  assert.deepEqual(tailLimits, [50, 100]);
 });

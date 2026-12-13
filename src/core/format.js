@@ -19,6 +19,7 @@ export function summarize(rec) {
     avatarColor: rec.avatarColor || undefined,
     ...(rec.notifyOnAgentUpdates !== undefined ? { notifyOnAgentUpdates: rec.notifyOnAgentUpdates } : {}),
     ...(rec.hiddenFromSidebar !== undefined ? { hiddenFromSidebar: rec.hiddenFromSidebar } : {}),
+    ...(rec.harness ? { harness: rec.harness } : {}),
     kind: rec.isGroup ? "group" : "bot",
     members: rec.isGroup ? rec.memberIds : undefined,
   };
@@ -38,6 +39,7 @@ export function formatRecord(rec, all) {
     ? "\n    avatar: " + [rec.avatarShape, rec.avatarColor].filter(Boolean).join(" ")
     : "";
   const settings = [];
+  if (rec.harness) settings.push("harness " + rec.harness);
   if (rec.notifyOnAgentUpdates !== undefined) settings.push("notify " + (rec.notifyOnAgentUpdates ? "on" : "off"));
   if (rec.hiddenFromSidebar !== undefined) settings.push("hidden " + (rec.hiddenFromSidebar ? "on" : "off"));
   const settingsLine = settings.length ? "\n    " + settings.join(", ") : "";

@@ -7,7 +7,14 @@ function chooseBackend(opts) {
   if (forceGw && forceFiles) {
     throw new files.StoreError("Use --dir/--files or --gateway, not both.");
   }
-  if (forceGw || (!forceFiles && gw.hasGatewayAuth())) return "gateway";
+  if (forceGw) return "gateway";
+  if (forceFiles) {
+    if (opts.requiresGateway) {
+      throw new files.StoreError("This command requires the live gateway (cannot use --files/--dir).");
+    }
+    return "files";
+  }
+  if (opts.requiresGateway || gw.hasGatewayAuth()) return "gateway";
   return "files";
 }
 
