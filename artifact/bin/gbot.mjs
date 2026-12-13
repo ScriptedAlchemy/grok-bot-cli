@@ -9510,7 +9510,10 @@ var __webpack_modules__ = {
             attempts: zod__rspack_import_7.aig().int().min(0),
             checked: zod__rspack_import_7.zMY(),
             messageId: zod__rspack_import_7.YjP().optional(),
-            method: zod__rspack_import_7.euz('clientNonce').optional(),
+            method: zod__rspack_import_7.k5n([
+                'clientNonce',
+                'sendStatus'
+            ]).optional(),
             reason: zod__rspack_import_7.k5n([
                 'aborted',
                 'nonce-not-found',
@@ -9622,7 +9625,7 @@ var __webpack_modules__ = {
             } catch (error) {
                 value = (0, _core_codex_contract_js__rspack_import_4.DG)(error);
             }
-            const text = value.exitCode === 0 ? value.delivery === 'unknown' ? `Sent to ${value.kind} ${value.name} (${value.id}); delivery unknown (check the thread before resending); envelope ${value.envelopeId}` : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? ' (verified in thread)' : ''}; envelope ${value.envelopeId}` : value.error;
+            const text = value.exitCode === 0 ? value.delivery === 'unknown' ? `Sent to ${value.kind} ${value.name} (${value.id}); delivery unknown (check the thread before resending); envelope ${value.envelopeId}` : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? value.verification.method === 'sendStatus' ? ' (verified via server send status)' : ' (verified in thread)' : ''}; envelope ${value.envelopeId}` : value.error;
             return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_9.g.Result, {
                 value: value,
                 children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_9.g.Text, {
@@ -48319,7 +48322,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 if (/runs on the server|update the app|version of the app/i.test(String(detail ?? ""))) {
                     return {
                         reason: "server-bot-unsupported",
-                        hint: "This bot runs on the server and cannot be messaged by the current Grok Bot app/gateway version (message was not delivered; do not resend). Update the Grok Bot desktop app and reconnect."
+                        hint: "This bot runs on the server and cannot be messaged via the box gateway (message was not delivered; do not resend). Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN for SendGrokBotUserMessage, or update the Grok Bot desktop app and reconnect."
                     };
                 }
                 return {
@@ -48529,9 +48532,10 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 try {
                     accountKey = (0, _app_session_js__rspack_import_2.B3)(appSessionOptions);
                 } catch  {}
-                if (accountKey) reconnectStates.set(fromApp, {
+                reconnectStates.set(fromApp, {
                     accountKey,
                     appSessionOptions,
+                    fromApp: true,
                     generation: 0,
                     pending: null
                 });
@@ -48633,7 +48637,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             if (!prompt) assertGatewayActive(signal);
             if (!res.ok) {
-                if (!reconnected && READ_ONLY_METHODS.has(method) && reconnectState && isHibernatedResponse(res.status, res.headers)) {
+                if (!reconnected && READ_ONLY_METHODS.has(method) && reconnectState && (reconnectState.accountKey || reconnectState.accessToken) && isHibernatedResponse(res.status, res.headers)) {
                     await refreshGateway(session, reconnectState, generation, signal);
                     return gatewayCall(session, method, body, {
                         signal,
@@ -48657,6 +48661,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const memberIds = agent.memberIds || agent.memberAgentIds || [];
             const notify = agent.notifyOnUpdatesEnabled ?? agent.notifyOnAgentUpdates;
             const hidden = agent.isHiddenFromSidebar ?? agent.hiddenFromSidebar;
+            const harness = typeof agent.harness === "string" && agent.harness ? agent.harness : undefined;
             return {
                 id,
                 name: agent.name || "",
@@ -48669,6 +48674,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 } : {},
                 ...hidden !== undefined ? {
                     hiddenFromSidebar: Boolean(hidden)
+                } : {},
+                ...harness !== undefined ? {
+                    harness
                 } : {},
                 isGroup: agent.isGroup === true || agent.isGroup == null && Array.isArray(memberIds) && memberIds.length > 0,
                 memberIds: Array.isArray(memberIds) ? memberIds : []
@@ -48921,6 +48929,313 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const next = group.memberIds.filter((id)=>id !== member.id);
             return setGroupMembers(session, group.id, next);
         }
+        const SERVER_USER_MESSAGE_DELIVERIES = new Map([
+            [
+                1,
+                "ACCEPTED_BOX"
+            ],
+            [
+                "1",
+                "ACCEPTED_BOX"
+            ],
+            [
+                "ACCEPTED_BOX",
+                "ACCEPTED_BOX"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_BOX",
+                "ACCEPTED_BOX"
+            ],
+            [
+                2,
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                "2",
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                "ACCEPTED_TEMPORAL",
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                3,
+                "DUPLICATE"
+            ],
+            [
+                "3",
+                "DUPLICATE"
+            ],
+            [
+                "DUPLICATE",
+                "DUPLICATE"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE",
+                "DUPLICATE"
+            ],
+            [
+                4,
+                "REFUSED"
+            ],
+            [
+                "4",
+                "REFUSED"
+            ],
+            [
+                "REFUSED",
+                "REFUSED"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_REFUSED",
+                "REFUSED"
+            ]
+        ]);
+        const SERVER_SEND_STATUSES = new Map([
+            [
+                1,
+                "not-found"
+            ],
+            [
+                "1",
+                "not-found"
+            ],
+            [
+                "NOT_FOUND",
+                "not-found"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_NOT_FOUND",
+                "not-found"
+            ],
+            [
+                2,
+                "accepted"
+            ],
+            [
+                "2",
+                "accepted"
+            ],
+            [
+                "ACCEPTED",
+                "accepted"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_ACCEPTED",
+                "accepted"
+            ],
+            [
+                3,
+                "rejected"
+            ],
+            [
+                "3",
+                "rejected"
+            ],
+            [
+                "REJECTED",
+                "rejected"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_REJECTED",
+                "rejected"
+            ],
+            [
+                4,
+                "pending"
+            ],
+            [
+                "4",
+                "pending"
+            ],
+            [
+                "PENDING",
+                "pending"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_PENDING",
+                "pending"
+            ]
+        ]);
+        function normalizeUserMessageDelivery(raw) {
+            if (raw == null) return "UNSPECIFIED";
+            const key = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+            return SERVER_USER_MESSAGE_DELIVERIES.get(key) ?? "UNSPECIFIED";
+        }
+        function normalizeServerSendStatus(raw) {
+            if (raw == null) return "unknown-durability";
+            const key = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+            return SERVER_SEND_STATUSES.get(key) ?? "unknown-durability";
+        }
+        function detectDeviceTimeZone() {
+            try {
+                const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                return typeof tz === "string" && tz.length > 0 ? tz : undefined;
+            } catch  {
+                return undefined;
+            }
+        }
+        function resolveBackendCredentials(session, { appSessionOptions } = {}) {
+            const state = reconnectStates.get(session);
+            const effectiveAppOptions = appSessionOptions ?? state?.appSessionOptions;
+            const envToken = accessTokenFromEnv();
+            if (envToken) {
+                return {
+                    accessToken: envToken,
+                    appSessionOptions: effectiveAppOptions
+                };
+            }
+            if (state?.accessToken) {
+                return {
+                    accessToken: state.accessToken,
+                    teamId: state.teamId,
+                    appSessionOptions: effectiveAppOptions
+                };
+            }
+            if (state?.accountKey || state?.fromApp || appSessionOptions !== undefined) {
+                const loadOptions = {
+                    ...effectiveAppOptions,
+                    ...state?.accountKey ? {
+                        expectedAccountKey: state.accountKey
+                    } : {}
+                };
+                try {
+                    const creds = (0, _app_session_js__rspack_import_2.gF)(loadOptions);
+                    if (creds?.accessToken) {
+                        return {
+                            ...creds,
+                            appSessionOptions: effectiveAppOptions
+                        };
+                    }
+                } catch (error) {
+                    if (error && typeof error === "object" && error.code === "ACCOUNT_CHANGED") throw error;
+                    return null;
+                }
+            }
+            return null;
+        }
+        async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+            assertGatewayActive(signal);
+            const url = (0, _url_policy_js__rspack_import_4.Re)(backendBase(), {
+                kind: "backend"
+            }) + "/aiserver.v1.GrokBotService/GetGrokBotSendStatus";
+            const res = await fetch(url, {
+                method: "POST",
+                redirect: "error",
+                signal: gatewayDeadline(signal),
+                headers: (0, _headers_js__rspack_import_1.iy)(credentials.accessToken, {
+                    teamId: credentials.teamId,
+                    appSessionOptions: credentials.appSessionOptions,
+                    requestId: (0, node_crypto__rspack_import_0.randomUUID)()
+                }),
+                body: JSON.stringify({
+                    agentId,
+                    messageId
+                })
+            });
+            const body = await readJson(res);
+            if (!res.ok) {
+                const detail = body.message || body.error || body.raw || res.statusText;
+                const classified = classifyHttpFailure("GetGrokBotSendStatus", res.status, res.headers, detail);
+                throw new GatewayError("GetGrokBotSendStatus failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)), {
+                    status: res.status,
+                    method: "GetGrokBotSendStatus",
+                    ...classified
+                });
+            }
+            const echoEntryId = pick(body, "echoEntryId", "echo_entry_id");
+            const rejectionCode = pick(body, "rejectionCode", "rejection_code");
+            return {
+                status: normalizeServerSendStatus(body.status),
+                ...echoEntryId ? {
+                    echoEntryId: String(echoEntryId)
+                } : {},
+                ...rejectionCode ? {
+                    rejectionCode: String(rejectionCode)
+                } : {}
+            };
+        }
+        async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce, replyToId }, { signal } = {}) {
+            assertGatewayActive(signal);
+            const url = (0, _url_policy_js__rspack_import_4.Re)(backendBase(), {
+                kind: "backend"
+            }) + "/aiserver.v1.GrokBotService/SendGrokBotUserMessage";
+            const payload = {
+                agentId,
+                messageId: clientNonce,
+                text: prompt,
+                sentAtMs: String(Date.now()),
+                source: 1,
+                initiator: 1,
+                sendSource: 1
+            };
+            if (replyToId) payload.replyToId = replyToId;
+            const options = {
+                method: "POST",
+                redirect: "error",
+                signal: gatewayDeadline(undefined),
+                headers: (0, _headers_js__rspack_import_1.iy)(credentials.accessToken, {
+                    teamId: credentials.teamId,
+                    appSessionOptions: credentials.appSessionOptions,
+                    timeZone: detectDeviceTimeZone(),
+                    requestId: (0, node_crypto__rspack_import_0.randomUUID)()
+                }),
+                body: JSON.stringify(payload)
+            };
+            assertGatewayActive(signal);
+            const res = await fetch(url, options);
+            const body = await readJson(res);
+            if (!res.ok) {
+                const detail = body.message || body.error || body.raw || res.statusText;
+                const classified = classifyHttpFailure("SendGrokBotUserMessage", res.status, res.headers, detail);
+                const suffix = classified.hint ? ` — ${classified.hint}` : "";
+                throw new GatewayError("SendGrokBotUserMessage failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)) + suffix, {
+                    status: res.status,
+                    method: "SendGrokBotUserMessage",
+                    ...classified
+                });
+            }
+            const delivery = normalizeUserMessageDelivery(body.delivery);
+            if (delivery === "REFUSED") {
+                const refusal = body.refusal && typeof body.refusal === "object" ? body.refusal : {};
+                const failureCode = pick(refusal, "failureCode", "failure_code");
+                const refusalMessage = pick(refusal, "message") || failureCode || "refused";
+                const err = new GatewayError("SendGrokBotUserMessage refused: " + (0, _url_policy_js__rspack_import_4.fp)(String(refusalMessage).slice(0, 300)), {
+                    method: "SendGrokBotUserMessage",
+                    code: failureCode ? String(failureCode) : undefined,
+                    reason: "server-send-refused",
+                    hint: "The backend refused the message (not delivered; inspect the refusal detail before retrying)."
+                });
+                err.delivery = "rejected";
+                throw err;
+            }
+            const accepted = delivery === "ACCEPTED_BOX" || delivery === "ACCEPTED_TEMPORAL" || delivery === "DUPLICATE" || body.dispatched === true;
+            const workflowId = pick(body, "workflowId", "workflow_id");
+            const taskId = pick(body, "taskId", "task_id");
+            return {
+                ...accepted ? {
+                    accepted: true
+                } : {},
+                route: "server",
+                delivery,
+                ...body.dispatched !== undefined ? {
+                    dispatched: Boolean(body.dispatched)
+                } : {},
+                ...body.mode !== undefined ? {
+                    mode: body.mode
+                } : {},
+                ...workflowId ? {
+                    workflowId: String(workflowId)
+                } : {},
+                ...taskId ? {
+                    taskId: String(taskId)
+                } : {}
+            };
+        }
         async function sendPrompt(session, ref, prompt, extra = {}) {
             assertGatewayActive(extra.signal);
             const rec = await resolveRef(session, ref, {
@@ -48933,22 +49248,67 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
             if (extra.replyToId) body.replyToId = extra.replyToId;
             let data;
-            try {
-                data = await gatewayCall(session, "sendPrompt", body, {
+            let usedServerRoute = false;
+            let serverCredentials = null;
+            const sendViaServer = async (creds)=>{
+                usedServerRoute = true;
+                serverCredentials = creds;
+                return sendServerUserMessage(creds, {
+                    agentId: rec.id,
+                    prompt,
+                    clientNonce: body.clientNonce,
+                    replyToId: extra.replyToId
+                }, {
                     signal: extra.signal
                 });
+            };
+            try {
+                if (rec.harness === "temporal") {
+                    const creds = resolveBackendCredentials(session, {
+                        appSessionOptions: extra.appSessionOptions
+                    });
+                    if (creds) {
+                        data = await sendViaServer(creds);
+                    } else {
+                        data = await gatewayCall(session, "sendPrompt", body, {
+                            signal: extra.signal
+                        });
+                    }
+                } else {
+                    try {
+                        data = await gatewayCall(session, "sendPrompt", body, {
+                            signal: extra.signal
+                        });
+                    } catch (boxErr) {
+                        if (boxErr instanceof GatewayError && boxErr.status === 409 && boxErr.reason === "server-bot-unsupported") {
+                            const creds = resolveBackendCredentials(session, {
+                                appSessionOptions: extra.appSessionOptions
+                            });
+                            if (creds) {
+                                data = await sendViaServer(creds);
+                            } else {
+                                throw boxErr;
+                            }
+                        } else {
+                            throw boxErr;
+                        }
+                    }
+                }
             } catch (err) {
                 const delivery = err?.delivery ?? (err instanceof GatewayError && err.status != null && err.status < 500 ? "rejected" : "unknown");
                 let verification;
                 if (delivery === "unknown" && extra.verify === true) {
-                    verification = await verifySendInTranscript(session, rec.id, body.clientNonce, {
+                    verification = await verifySendDelivery(session, rec.id, body.clientNonce, {
                         signal: extra.signal,
-                        delaysMs: extra.verifyDelaysMs
+                        delaysMs: extra.verifyDelaysMs,
+                        serverCredentials: usedServerRoute ? serverCredentials : null
                     });
                     if (verification.status === "delivered") {
                         return {
                             target: rec,
-                            result: {},
+                            result: usedServerRoute ? {
+                                route: "server"
+                            } : {},
                             delivery: "accepted",
                             messageId: verification.messageId,
                             verification: {
@@ -48972,9 +49332,10 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             let messageId = data && typeof data === "object" && typeof data.messageId === "string" ? data.messageId : null;
             let verification;
             if (!messageId && (data && typeof data === "object" && data.accepted === true || extra.verify === true)) {
-                verification = await verifySendInTranscript(session, rec.id, body.clientNonce, {
+                verification = await verifySendDelivery(session, rec.id, body.clientNonce, {
                     signal: extra.signal,
-                    delaysMs: extra.verifyDelaysMs
+                    delaysMs: extra.verifyDelaysMs,
+                    serverCredentials: usedServerRoute ? serverCredentials : null
                 });
                 if (verification.status === "delivered") {
                     messageId = verification.messageId;
@@ -49016,11 +49377,39 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function entryMatchesNonce(entry, clientNonce) {
             if (!entry || typeof entry !== "object") return false;
             if (typeof entry.id !== "string" || !entry.id) return false;
+            if (entry.id === clientNonce) return true;
             if (entry.clientNonce === clientNonce) return true;
             if (entry.metadata && typeof entry.metadata === "object" && entry.metadata.clientNonce === clientNonce) {
                 return true;
             }
             return false;
+        }
+        async function verifySendDelivery(session, agentId, clientNonce, { signal, delaysMs = DEFAULT_VERIFY_DELAYS_MS, serverCredentials = null } = {}) {
+            const transcriptCheck = await verifySendInTranscript(session, agentId, clientNonce, {
+                signal,
+                delaysMs
+            });
+            if (transcriptCheck.status === "delivered" || !serverCredentials || signal?.aborted) {
+                return transcriptCheck;
+            }
+            try {
+                const statusResult = await getServerSendStatus(serverCredentials, {
+                    agentId,
+                    messageId: clientNonce
+                }, {
+                    signal
+                });
+                if (statusResult.status === "accepted") {
+                    return {
+                        status: "delivered",
+                        checked: true,
+                        method: "sendStatus",
+                        messageId: statusResult.echoEntryId || clientNonce,
+                        attempts: transcriptCheck.attempts + 1
+                    };
+                }
+            } catch  {}
+            return transcriptCheck;
         }
         async function verifySendInTranscript(session, agentId, clientNonce, { signal, delaysMs = DEFAULT_VERIFY_DELAYS_MS } = {}) {
             const schedule = [
@@ -49252,15 +49641,26 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 ...session.gatewayHeaders || {}
             };
         }
-        function ensureSandboxHeaders(accessToken) {
+        function ensureSandboxHeaders(accessToken, appSessionOptions) {
             return {
                 "content-type": "application/json",
                 "connect-protocol-version": "1",
                 authorization: "Bearer " + accessToken,
                 "x-cursor-client-type": "sand",
-                "x-cursor-client-version": process.env.SAND_CLIENT_VERSION || (0, _app_session_js__rspack_import_0.AO)() || "0.20.0",
+                "x-cursor-client-version": process.env.SAND_CLIENT_VERSION || (0, _app_session_js__rspack_import_0.AO)(appSessionOptions) || "0.20.0",
                 "x-sand-box-namespace": process.env.SAND_BOX_NAMESPACE || "prod"
             };
+        }
+        function backendRpcHeaders(accessToken, { teamId, appSessionOptions, timeZone, requestId } = {}) {
+            const headers = {
+                ...ensureSandboxHeaders(accessToken, appSessionOptions),
+                "x-cursor-client-os": process.platform,
+                "x-cursor-client-source": "sand-desktop"
+            };
+            if (teamId !== undefined) headers["x-cursor-team-id"] = String(teamId);
+            if (timeZone) headers["x-cursor-timezone"] = String(timeZone);
+            if (requestId) headers["x-request-id"] = String(requestId);
+            return headers;
         }
         __webpack_require__.d(__webpack_exports__, {
             A1: ()=>requestHeaders,
@@ -49268,7 +49668,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             _6: ()=>ensureSandboxHeaders,
             bQ: ()=>mergeGatewayHeaders,
             dk: ()=>normalizeHeaderMap,
-            gx: ()=>headersFromEnv
+            gx: ()=>headersFromEnv,
+            iy: ()=>backendRpcHeaders
         });
     },
     "./src/core/history.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {

@@ -43,13 +43,25 @@ export function requestHeaders(session) {
   };
 }
 
-export function ensureSandboxHeaders(accessToken) {
+export function ensureSandboxHeaders(accessToken, appSessionOptions) {
   return {
     "content-type": "application/json",
     "connect-protocol-version": "1",
     authorization: "Bearer " + accessToken,
     "x-cursor-client-type": "sand",
-    "x-cursor-client-version": process.env.SAND_CLIENT_VERSION || grokBotAppVersion() || "0.20.0",
+    "x-cursor-client-version": process.env.SAND_CLIENT_VERSION || grokBotAppVersion(appSessionOptions) || "0.20.0",
     "x-sand-box-namespace": process.env.SAND_BOX_NAMESPACE || "prod",
   };
+}
+
+export function backendRpcHeaders(accessToken, { teamId, appSessionOptions, timeZone, requestId } = {}) {
+  const headers = {
+    ...ensureSandboxHeaders(accessToken, appSessionOptions),
+    "x-cursor-client-os": process.platform,
+    "x-cursor-client-source": "sand-desktop",
+  };
+  if (teamId !== undefined) headers["x-cursor-team-id"] = String(teamId);
+  if (timeZone) headers["x-cursor-timezone"] = String(timeZone);
+  if (requestId) headers["x-request-id"] = String(requestId);
+  return headers;
 }

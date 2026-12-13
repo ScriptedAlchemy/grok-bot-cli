@@ -158,3 +158,55 @@ test("send prints explicit delivery unknown warning in human output when receipt
   const res = await f.run(["send", "Researcher", "ping"]);
   assert.match(res.stdout, /^Sent to bot Researcher \(bot-1\); delivery unknown \(check the thread before resending\);/);
 });
+
+test("send --json transparently falls back from box 409 to backend SendGrokBotUserMessage and verifies via GetGrokBotSendStatus", async (t) => {
+  let seenNonce;
+  const f = await createCliFixture(t, (url, body) => {
+    if (url === "/api/listAgents") return [200, { agents: [bot] }];
+    if (url === "/api/sendPrompt") {
+      seenNonce = body.clientNonce;
+      return [409, { message: "This Bot runs on the server, and this version of the app can't message it." }];
+    }
+    if (url === "/api/getAgentTranscriptTail") {
+      return [200, { entries: [] }];
+    }
+    return [404, { error: "unexpected" }];
+  });
+
+  const backendServer = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    const body = raw ? JSON.parse(raw) : {};
+    f.calls.push({ url: req.url, body });
+    res.setHeader("content-type", "application/json");
+    if (req.url === "/aiserver.v1.GrokBotService/SendGrokBotUserMessage") {
+      res.end(JSON.stringify({ dispatched: true, delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL", workflowId: "wf-cli-1" }));
+      return;
+    }
+    if (req.url === "/aiserver.v1.GrokBotService/GetGrokBotSendStatus") {
+      res.end(JSON.stringify({ status: "GROK_BOT_SEND_STATUS_ACCEPTED", echoEntryId: "srv-echo-77" }));
+      return;
+    }
+    res.writeHead(404);
+    res.end(JSON.stringify({ error: "unexpected" }));
+  });
+  backendServer.listen(0, "127.0.0.1");
+  await once(backendServer, "listening");
+  t.after(() => new Promise((resolve) => backendServer.close(resolve)));
+
+  const backendUrl = `http://127.0.0.1:${backendServer.address().port}`;
+  const res = await f.run(["send", "Researcher", "hello temporal", "--json"], {
+    CURSOR_ACCESS_TOKEN: "cli-test-token",
+    CURSOR_API_BASE_URL: backendUrl,
+  });
+  const doc = JSON.parse(res.stdout);
+  assert.equal(doc.exitCode, 0);
+  assert.equal(doc.delivery, "accepted");
+  assert.equal(doc.messageId, "srv-echo-77");
+  assert.equal(doc.result.route, "server");
+  assert.equal(doc.result.delivery, "ACCEPTED_TEMPORAL");
+  assert.equal(doc.result.workflowId, "wf-cli-1");
+  assert.equal(doc.verification.method, "sendStatus");
+  const serverReq = f.calls.find((c) => c.url === "/aiserver.v1.GrokBotService/SendGrokBotUserMessage");
+  assert.equal(serverReq.body.messageId, seenNonce);
+});

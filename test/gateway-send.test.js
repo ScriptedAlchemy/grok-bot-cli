@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import { once } from "node:events";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { GATEWAY_MAX_RESPONSE_BYTES, getTranscriptTail, sendPrompt } from "../src/core/gateway.js";
+import { connectGateway, GATEWAY_MAX_RESPONSE_BYTES, getTranscriptTail, sendPrompt } from "../src/core/gateway.js";
 
 const session = { gatewayUrl: "http://127.0.0.1:1340", gatewayToken: "t" };
 const roster = { agents: [{ id: "bot-1", name: "General" }] };
@@ -357,4 +361,267 @@ test("sendPrompt classifies HTTP 409 server-bot rejection as rejected without re
   );
   assert.equal(sendCalls, 1, "409 server-bot rejection must never resend");
   assert.equal(tailCalls, 0, "409 rejection is definitive and must not poll transcript");
+});
+
+function encryptLinuxBasicText(value) {
+  const key = crypto.pbkdf2Sync("peanuts", "saltysalt", 1, 16, "sha1");
+  const cipher = crypto.createCipheriv("aes-128-cbc", key, Buffer.alloc(16, 32));
+  return Buffer.concat([Buffer.from("v10"), cipher.update(value, "utf8"), cipher.final()]).toString("base64");
+}
+
+async function withEnv(values, fn) {
+  const prev = {};
+  for (const key of Object.keys(values)) {
+    prev[key] = process.env[key];
+    if (values[key] == null) delete process.env[key];
+    else process.env[key] = values[key];
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const key of Object.keys(values)) {
+      if (prev[key] === undefined) delete process.env[key];
+      else process.env[key] = prev[key];
+    }
+  }
+}
+
+test("sendPrompt routes HTTP 409 server-bot rejection to backend SendGrokBotUserMessage with same clientNonce", async (t) => {
+  const calls = [];
+  let boxNonce;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    const body = init?.body ? JSON.parse(init.body) : {};
+    calls.push({ url: u, headers: init?.headers || {}, body });
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      boxNonce = body.clientNonce;
+      return new Response(
+        JSON.stringify({ message: "This Bot runs on the server, and this version of the app can't message it." }),
+        { status: 409 },
+      );
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      return new Response(
+        JSON.stringify({
+          dispatched: true,
+          mode: "GROK_BOT_TEMPORAL_HARNESS_MODE_LIVE",
+          workflowId: "wf-1",
+          delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      return new Response(
+        JSON.stringify({ entries: [{ id: "srv-msg-1", role: "user", clientNonce: boxNonce }] }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      CURSOR_ACCESS_TOKEN: "test-cursor-token",
+      CURSOR_API_BASE_URL: "http://127.0.0.1:1349",
+    },
+    async () => {
+      const out = await sendPrompt(session, "General", "hello server bot", { verifyDelaysMs: [1] });
+      assert.equal(out.delivery, "accepted");
+      assert.equal(out.messageId, "srv-msg-1");
+      assert.equal(out.result.route, "server");
+      assert.equal(out.result.delivery, "ACCEPTED_TEMPORAL");
+      assert.equal(out.result.workflowId, "wf-1");
+      assert.equal(out.verification.method, "clientNonce");
+    },
+  );
+
+  const serverCall = calls.find((c) => c.url.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage"));
+  assert.ok(serverCall, "expected SendGrokBotUserMessage backend call");
+  assert.equal(serverCall.body.agentId, "bot-1");
+  assert.equal(serverCall.body.messageId, boxNonce, "must reuse clientNonce as messageId");
+  assert.equal(serverCall.body.text, "hello server bot");
+  assert.equal(serverCall.body.source, 1);
+  assert.equal(serverCall.body.initiator, 1);
+  assert.equal(serverCall.body.sendSource, 1);
+  assert.match(serverCall.body.sentAtMs, /^\d+$/);
+  assert.equal(serverCall.headers.authorization, "Bearer test-cursor-token");
+  assert.equal(serverCall.headers["connect-protocol-version"], "1");
+  assert.equal(serverCall.headers["x-cursor-client-type"], "sand");
+  assert.equal(serverCall.headers["x-cursor-client-source"], "sand-desktop");
+});
+
+test("sendPrompt routes temporal harness bots directly to SendGrokBotUserMessage using desktop sand-secrets.json and verifies via GetGrokBotSendStatus", async (t) => {
+  const home = mkdtempSync(join(tmpdir(), "gbot-linux-server-send-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const configDir = join(home, ".config", "Grok Bot");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(
+    join(configDir, "desktop-status.json"),
+    JSON.stringify({ appVersion: "1.11.1" }),
+  );
+  writeFileSync(
+    join(configDir, "gateway-descriptor.json"),
+    JSON.stringify({
+      version: 4,
+      entries: {
+        acct1: {
+          savedAtMs: Date.now(),
+          encrypted: encryptLinuxBasicText(JSON.stringify({ baseUrl: "http://127.0.0.1:1340", token: "gw-token" })),
+        },
+      },
+    }),
+  );
+  writeFileSync(
+    join(configDir, "sand-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      "cursor-accounts": JSON.stringify({
+        active: "acct1",
+        accounts: {
+          acct1: {
+            "cursor-access-token": encryptLinuxBasicText("desktop-access-token"),
+            "cursor-selected-team-id": encryptLinuxBasicText("99"),
+          },
+        },
+      }),
+    }),
+  );
+
+  const calls = [];
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    const u = String(url);
+    const body = init?.body ? JSON.parse(init.body) : {};
+    calls.push({ url: u, headers: init?.headers || {}, body });
+    if (u.endsWith("/api/listAgents")) {
+      return new Response(
+        JSON.stringify({ agents: [{ id: "bot-temporal", name: "Grok Bot", harness: "temporal" }] }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      return new Response(
+        JSON.stringify({ dispatched: true, delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL" }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      return new Response(
+        JSON.stringify({ status: "GROK_BOT_SEND_STATUS_ACCEPTED", echoEntryId: "echo-42" }),
+        { status: 200 },
+      );
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      CURSOR_ACCESS_TOKEN: null,
+      GROK_BOT_GATEWAY_URL: null,
+      GROK_BOT_GATEWAY_TOKEN: null,
+      CURSOR_API_BASE_URL: "http://127.0.0.1:1349",
+    },
+    async () => {
+      const appSessionOptions = { platform: "linux", home, env: { XDG_CONFIG_HOME: join(home, ".config") } };
+      const connected = await connectGateway({ appSessionOptions });
+      const out = await sendPrompt(connected, "Grok Bot", "ping temporal", { verifyDelaysMs: [] });
+      assert.equal(out.delivery, "accepted");
+      assert.equal(out.messageId, "echo-42");
+      assert.equal(out.result.route, "server");
+      assert.equal(out.verification.method, "sendStatus");
+      assert.equal(out.verification.messageId, "echo-42");
+    },
+  );
+
+  assert.equal(calls.filter((c) => c.url.endsWith("/api/sendPrompt")).length, 0, "temporal bot skips box /api/sendPrompt");
+  const sendCall = calls.find((c) => c.url.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage"));
+  assert.equal(sendCall.headers.authorization, "Bearer desktop-access-token");
+  assert.equal(sendCall.headers["x-cursor-team-id"], "99");
+  assert.equal(sendCall.headers["x-cursor-client-version"], "1.11.1");
+});
+
+test("sendPrompt classifies SendGrokBotUserMessage REFUSED as rejected without retrying or polling", async (t) => {
+  let serverCalls = 0;
+  let tailCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      return new Response(JSON.stringify({ message: "This Bot runs on the server, and this version of the app can't message it." }), { status: 409 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      serverCalls += 1;
+      return new Response(
+        JSON.stringify({
+          delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_REFUSED",
+          refusal: { failureCode: "send/agent-unavailable", message: "Bot is paused" },
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      tailCalls += 1;
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      await assert.rejects(
+        sendPrompt(session, "General", "hi", { verify: true, verifyDelaysMs: [1] }),
+        (error) => {
+          assert.equal(error.name, "GatewayError");
+          assert.equal(error.delivery, "rejected");
+          assert.equal(error.reason, "server-send-refused");
+          assert.equal(error.code, "send/agent-unavailable");
+          assert.match(error.message, /Bot is paused/);
+          return true;
+        },
+      );
+    },
+  );
+  assert.equal(serverCalls, 1);
+  assert.equal(tailCalls, 0);
+});
+
+test("sendPrompt with verify:true recovers uncertain SendGrokBotUserMessage 502 via read-only GetGrokBotSendStatus without resending", async (t) => {
+  let serverCalls = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    const u = String(url);
+    if (u.endsWith("/api/listAgents")) return new Response(JSON.stringify(roster), { status: 200 });
+    if (u.endsWith("/api/sendPrompt")) {
+      return new Response(JSON.stringify({ message: "This Bot runs on the server, and this version of the app can't message it." }), { status: 409 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/SendGrokBotUserMessage")) {
+      serverCalls += 1;
+      return new Response(JSON.stringify({ message: "Bad Gateway" }), { status: 502 });
+    }
+    if (u.endsWith("/api/getAgentTranscriptTail")) {
+      return new Response(JSON.stringify({ entries: [] }), { status: 200 });
+    }
+    if (u.endsWith("/aiserver.v1.GrokBotService/GetGrokBotSendStatus")) {
+      return new Response(JSON.stringify({ status: 2, echoEntryId: "recovered-srv-9" }), { status: 200 });
+    }
+    return new Response("{}", { status: 404 });
+  });
+
+  await withEnv(
+    { GROK_BOT_TEST: "1", CURSOR_ACCESS_TOKEN: "test-token", CURSOR_API_BASE_URL: "http://127.0.0.1:1349" },
+    async () => {
+      const out = await sendPrompt(session, "General", "hi", { verify: true, verifyDelaysMs: [] });
+      assert.equal(out.delivery, "accepted");
+      assert.equal(out.messageId, "recovered-srv-9");
+      assert.equal(out.verification.method, "sendStatus");
+      assert.equal(out.verification.recoveredFromError, true);
+    },
+  );
+  assert.equal(serverCalls, 1, "SendGrokBotUserMessage must never be retried");
 });

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { ensureSandboxHeaders, headersFromEnsureSandbox, headersFromEnv, mergeGatewayHeaders, normalizeHeaderMap, requestHeaders } from "./headers.js";
+import { backendRpcHeaders, ensureSandboxHeaders, headersFromEnsureSandbox, headersFromEnv, mergeGatewayHeaders, normalizeHeaderMap, requestHeaders } from "./headers.js";
 import {
   descriptorErrorHint,
   grokBotActiveAccountKey,
@@ -57,7 +57,7 @@ function classifyHttpFailure(method, status, headers, detail = "") {
     if (/runs on the server|update the app|version of the app/i.test(String(detail ?? ""))) {
       return {
         reason: "server-bot-unsupported",
-        hint: "This bot runs on the server and cannot be messaged by the current Grok Bot app/gateway version (message was not delivered; do not resend). Update the Grok Bot desktop app and reconnect.",
+        hint: "This bot runs on the server and cannot be messaged via the box gateway (message was not delivered; do not resend). Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN for SendGrokBotUserMessage, or update the Grok Bot desktop app and reconnect.",
       };
     }
     return {
@@ -254,7 +254,7 @@ export async function connectGateway({ signal, appSessionOptions } = {}) {
     // Malformed account metadata disables reconnect, not the cached session.
     let accountKey = null;
     try { accountKey = grokBotActiveAccountKey(appSessionOptions); } catch { /* no safe reconnect identity */ }
-    if (accountKey) reconnectStates.set(fromApp, { accountKey, appSessionOptions, generation: 0, pending: null });
+    reconnectStates.set(fromApp, { accountKey, appSessionOptions, fromApp: true, generation: 0, pending: null });
     return fromApp;
   }
   const token = accessTokenFromEnv();
@@ -333,7 +333,8 @@ async function gatewayCall(session, method, body = {}, { signal, reconnected = f
   if (!prompt) assertGatewayActive(signal);
   if (!res.ok) {
     if (
-      !reconnected && READ_ONLY_METHODS.has(method) && reconnectState &&
+      !reconnected && READ_ONLY_METHODS.has(method) &&
+      reconnectState && (reconnectState.accountKey || reconnectState.accessToken) &&
       isHibernatedResponse(res.status, res.headers)
     ) {
       await refreshGateway(session, reconnectState, generation, signal);
@@ -356,6 +357,7 @@ function asRecord(agent) {
   const memberIds = agent.memberIds || agent.memberAgentIds || [];
   const notify = agent.notifyOnUpdatesEnabled ?? agent.notifyOnAgentUpdates;
   const hidden = agent.isHiddenFromSidebar ?? agent.hiddenFromSidebar;
+  const harness = typeof agent.harness === "string" && agent.harness ? agent.harness : undefined;
   return {
     id,
     name: agent.name || "",
@@ -365,6 +367,7 @@ function asRecord(agent) {
     avatarColor: agent.avatarColor || "",
     ...(notify !== undefined ? { notifyOnAgentUpdates: Boolean(notify) } : {}),
     ...(hidden !== undefined ? { hiddenFromSidebar: Boolean(hidden) } : {}),
+    ...(harness !== undefined ? { harness } : {}),
     isGroup: agent.isGroup === true || (agent.isGroup == null && Array.isArray(memberIds) && memberIds.length > 0),
     memberIds: Array.isArray(memberIds) ? memberIds : [],
   };
@@ -593,6 +596,193 @@ export async function removeGroupMember(session, groupRef, memberRef) {
   return setGroupMembers(session, group.id, next);
 }
 
+const SERVER_USER_MESSAGE_DELIVERIES = new Map([
+  [1, "ACCEPTED_BOX"],
+  ["1", "ACCEPTED_BOX"],
+  ["ACCEPTED_BOX", "ACCEPTED_BOX"],
+  ["GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_BOX", "ACCEPTED_BOX"],
+  [2, "ACCEPTED_TEMPORAL"],
+  ["2", "ACCEPTED_TEMPORAL"],
+  ["ACCEPTED_TEMPORAL", "ACCEPTED_TEMPORAL"],
+  ["GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL", "ACCEPTED_TEMPORAL"],
+  [3, "DUPLICATE"],
+  ["3", "DUPLICATE"],
+  ["DUPLICATE", "DUPLICATE"],
+  ["GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE", "DUPLICATE"],
+  [4, "REFUSED"],
+  ["4", "REFUSED"],
+  ["REFUSED", "REFUSED"],
+  ["GROK_BOT_USER_MESSAGE_DELIVERY_REFUSED", "REFUSED"],
+]);
+
+const SERVER_SEND_STATUSES = new Map([
+  [1, "not-found"],
+  ["1", "not-found"],
+  ["NOT_FOUND", "not-found"],
+  ["GROK_BOT_SEND_STATUS_NOT_FOUND", "not-found"],
+  [2, "accepted"],
+  ["2", "accepted"],
+  ["ACCEPTED", "accepted"],
+  ["GROK_BOT_SEND_STATUS_ACCEPTED", "accepted"],
+  [3, "rejected"],
+  ["3", "rejected"],
+  ["REJECTED", "rejected"],
+  ["GROK_BOT_SEND_STATUS_REJECTED", "rejected"],
+  [4, "pending"],
+  ["4", "pending"],
+  ["PENDING", "pending"],
+  ["GROK_BOT_SEND_STATUS_PENDING", "pending"],
+]);
+
+function normalizeUserMessageDelivery(raw) {
+  if (raw == null) return "UNSPECIFIED";
+  const key = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+  return SERVER_USER_MESSAGE_DELIVERIES.get(key) ?? "UNSPECIFIED";
+}
+
+function normalizeServerSendStatus(raw) {
+  if (raw == null) return "unknown-durability";
+  const key = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+  return SERVER_SEND_STATUSES.get(key) ?? "unknown-durability";
+}
+
+function detectDeviceTimeZone() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return typeof tz === "string" && tz.length > 0 ? tz : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveBackendCredentials(session, { appSessionOptions } = {}) {
+  const state = reconnectStates.get(session);
+  const effectiveAppOptions = appSessionOptions ?? state?.appSessionOptions;
+  const envToken = accessTokenFromEnv();
+  if (envToken) {
+    return { accessToken: envToken, appSessionOptions: effectiveAppOptions };
+  }
+  if (state?.accessToken) {
+    return { accessToken: state.accessToken, teamId: state.teamId, appSessionOptions: effectiveAppOptions };
+  }
+  if (state?.accountKey || state?.fromApp || appSessionOptions !== undefined) {
+    const loadOptions = {
+      ...effectiveAppOptions,
+      ...(state?.accountKey ? { expectedAccountKey: state.accountKey } : {}),
+    };
+    try {
+      const creds = loadGrokBotAppCredentials(loadOptions);
+      if (creds?.accessToken) {
+        return { ...creds, appSessionOptions: effectiveAppOptions };
+      }
+    } catch (error) {
+      if (error && typeof error === "object" && error.code === "ACCOUNT_CHANGED") throw error;
+      return null;
+    }
+  }
+  return null;
+}
+
+async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+  assertGatewayActive(signal);
+  const url = assertAllowedCredentialUrl(backendBase(), { kind: "backend" }) + "/aiserver.v1.GrokBotService/GetGrokBotSendStatus";
+  const res = await fetch(url, {
+    method: "POST",
+    redirect: "error",
+    signal: gatewayDeadline(signal),
+    headers: backendRpcHeaders(credentials.accessToken, {
+      teamId: credentials.teamId,
+      appSessionOptions: credentials.appSessionOptions,
+      requestId: randomUUID(),
+    }),
+    body: JSON.stringify({ agentId, messageId }),
+  });
+  const body = await readJson(res);
+  if (!res.ok) {
+    const detail = body.message || body.error || body.raw || res.statusText;
+    const classified = classifyHttpFailure("GetGrokBotSendStatus", res.status, res.headers, detail);
+    throw new GatewayError(
+      "GetGrokBotSendStatus failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)),
+      { status: res.status, method: "GetGrokBotSendStatus", ...classified },
+    );
+  }
+  const echoEntryId = pick(body, "echoEntryId", "echo_entry_id");
+  const rejectionCode = pick(body, "rejectionCode", "rejection_code");
+  return {
+    status: normalizeServerSendStatus(body.status),
+    ...(echoEntryId ? { echoEntryId: String(echoEntryId) } : {}),
+    ...(rejectionCode ? { rejectionCode: String(rejectionCode) } : {}),
+  };
+}
+
+async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce, replyToId }, { signal } = {}) {
+  assertGatewayActive(signal);
+  const url = assertAllowedCredentialUrl(backendBase(), { kind: "backend" }) + "/aiserver.v1.GrokBotService/SendGrokBotUserMessage";
+  const payload = {
+    agentId,
+    messageId: clientNonce,
+    text: prompt,
+    sentAtMs: String(Date.now()),
+    source: 1, // GrokBotClientSurface.DESKTOP
+    initiator: 1, // GrokBotUserMessageInitiator.USER
+    sendSource: 1, // GrokBotSendSource.CHAT
+  };
+  if (replyToId) payload.replyToId = replyToId;
+  const options = {
+    method: "POST",
+    redirect: "error",
+    signal: gatewayDeadline(undefined),
+    headers: backendRpcHeaders(credentials.accessToken, {
+      teamId: credentials.teamId,
+      appSessionOptions: credentials.appSessionOptions,
+      timeZone: detectDeviceTimeZone(),
+      requestId: randomUUID(),
+    }),
+    body: JSON.stringify(payload),
+  };
+  assertGatewayActive(signal); // Final synchronous boundary before transmission.
+  const res = await fetch(url, options);
+  const body = await readJson(res);
+  if (!res.ok) {
+    const detail = body.message || body.error || body.raw || res.statusText;
+    const classified = classifyHttpFailure("SendGrokBotUserMessage", res.status, res.headers, detail);
+    const suffix = classified.hint ? ` — ${classified.hint}` : "";
+    throw new GatewayError(
+      "SendGrokBotUserMessage failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)) + suffix,
+      { status: res.status, method: "SendGrokBotUserMessage", ...classified },
+    );
+  }
+  const delivery = normalizeUserMessageDelivery(body.delivery);
+  if (delivery === "REFUSED") {
+    const refusal = body.refusal && typeof body.refusal === "object" ? body.refusal : {};
+    const failureCode = pick(refusal, "failureCode", "failure_code");
+    const refusalMessage = pick(refusal, "message") || failureCode || "refused";
+    const err = new GatewayError(
+      "SendGrokBotUserMessage refused: " + redactSecrets(String(refusalMessage).slice(0, 300)),
+      {
+        method: "SendGrokBotUserMessage",
+        code: failureCode ? String(failureCode) : undefined,
+        reason: "server-send-refused",
+        hint: "The backend refused the message (not delivered; inspect the refusal detail before retrying).",
+      },
+    );
+    err.delivery = "rejected";
+    throw err;
+  }
+  const accepted = delivery === "ACCEPTED_BOX" || delivery === "ACCEPTED_TEMPORAL" || delivery === "DUPLICATE" || body.dispatched === true;
+  const workflowId = pick(body, "workflowId", "workflow_id");
+  const taskId = pick(body, "taskId", "task_id");
+  return {
+    ...(accepted ? { accepted: true } : {}),
+    route: "server",
+    delivery,
+    ...(body.dispatched !== undefined ? { dispatched: Boolean(body.dispatched) } : {}),
+    ...(body.mode !== undefined ? { mode: body.mode } : {}),
+    ...(workflowId ? { workflowId: String(workflowId) } : {}),
+    ...(taskId ? { taskId: String(taskId) } : {}),
+  };
+}
+
 export async function sendPrompt(session, ref, prompt, extra = {}) {
   assertGatewayActive(extra.signal);
   const rec = await resolveRef(session, ref, { signal: extra.signal });
@@ -603,22 +793,59 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
   };
   if (extra.replyToId) body.replyToId = extra.replyToId;
   let data;
+  let usedServerRoute = false;
+  let serverCredentials = null;
+  const sendViaServer = async (creds) => {
+    usedServerRoute = true;
+    serverCredentials = creds;
+    return sendServerUserMessage(
+      creds,
+      { agentId: rec.id, prompt, clientNonce: body.clientNonce, replyToId: extra.replyToId },
+      { signal: extra.signal },
+    );
+  };
   try {
-    data = await gatewayCall(session, "sendPrompt", body, { signal: extra.signal });
+    if (rec.harness === "temporal") {
+      const creds = resolveBackendCredentials(session, { appSessionOptions: extra.appSessionOptions });
+      if (creds) {
+        data = await sendViaServer(creds);
+      } else {
+        data = await gatewayCall(session, "sendPrompt", body, { signal: extra.signal });
+      }
+    } else {
+      try {
+        data = await gatewayCall(session, "sendPrompt", body, { signal: extra.signal });
+      } catch (boxErr) {
+        // HTTP 409 server-bot-unsupported is a definitive box-side rejection (message was not
+        // delivered). Route to backend SendGrokBotUserMessage with the same clientNonce when
+        // active Grok Bot account credentials or CURSOR_ACCESS_TOKEN are available.
+        if (boxErr instanceof GatewayError && boxErr.status === 409 && boxErr.reason === "server-bot-unsupported") {
+          const creds = resolveBackendCredentials(session, { appSessionOptions: extra.appSessionOptions });
+          if (creds) {
+            data = await sendViaServer(creds);
+          } else {
+            throw boxErr;
+          }
+        } else {
+          throw boxErr;
+        }
+      }
+    }
   } catch (err) {
     // Delivery states: the server answered no (rejected) vs the request may have landed (unknown).
     // Never retry an unknown delivery blindly; read the thread first.
     const delivery = err?.delivery ?? (err instanceof GatewayError && err.status != null && err.status < 500 ? "rejected" : "unknown");
     let verification;
     if (delivery === "unknown" && extra.verify === true) {
-      verification = await verifySendInTranscript(session, rec.id, body.clientNonce, {
+      verification = await verifySendDelivery(session, rec.id, body.clientNonce, {
         signal: extra.signal,
         delaysMs: extra.verifyDelaysMs,
+        serverCredentials: usedServerRoute ? serverCredentials : null,
       });
       if (verification.status === "delivered") {
         return {
           target: rec,
-          result: {},
+          result: usedServerRoute ? { route: "server" } : {},
           delivery: "accepted",
           messageId: verification.messageId,
           verification: { ...verification, recoveredFromError: true },
@@ -637,11 +864,13 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
   let messageId = data && typeof data === "object" && typeof data.messageId === "string" ? data.messageId : null;
   let verification;
   // Current Grok Bot gateways answer `{ accepted: true }` without a messageId. A bare flag is not a
-  // receipt, so look for our clientNonce in the transcript tail and use that entry's id instead.
+  // receipt, so look for our clientNonce in the transcript tail (and for server-routed sends,
+  // GetGrokBotSendStatus) and use that confirmed entry id instead.
   if (!messageId && ((data && typeof data === "object" && data.accepted === true) || extra.verify === true)) {
-    verification = await verifySendInTranscript(session, rec.id, body.clientNonce, {
+    verification = await verifySendDelivery(session, rec.id, body.clientNonce, {
       signal: extra.signal,
       delaysMs: extra.verifyDelaysMs,
+      serverCredentials: usedServerRoute ? serverCredentials : null,
     });
     if (verification.status === "delivered") {
       messageId = verification.messageId;
@@ -679,11 +908,34 @@ function sleepWithSignal(ms, signal) {
 function entryMatchesNonce(entry, clientNonce) {
   if (!entry || typeof entry !== "object") return false;
   if (typeof entry.id !== "string" || !entry.id) return false;
+  if (entry.id === clientNonce) return true;
   if (entry.clientNonce === clientNonce) return true;
   if (entry.metadata && typeof entry.metadata === "object" && entry.metadata.clientNonce === clientNonce) {
     return true;
   }
   return false;
+}
+
+async function verifySendDelivery(session, agentId, clientNonce, { signal, delaysMs = DEFAULT_VERIFY_DELAYS_MS, serverCredentials = null } = {}) {
+  const transcriptCheck = await verifySendInTranscript(session, agentId, clientNonce, { signal, delaysMs });
+  if (transcriptCheck.status === "delivered" || !serverCredentials || signal?.aborted) {
+    return transcriptCheck;
+  }
+  try {
+    const statusResult = await getServerSendStatus(serverCredentials, { agentId, messageId: clientNonce }, { signal });
+    if (statusResult.status === "accepted") {
+      return {
+        status: "delivered",
+        checked: true,
+        method: "sendStatus",
+        messageId: statusResult.echoEntryId || clientNonce,
+        attempts: transcriptCheck.attempts + 1,
+      };
+    }
+  } catch {
+    // Best-effort read-only check; preserve transcriptCheck outcome on failure.
+  }
+  return transcriptCheck;
 }
 
 // Best effort: polls getAgentTranscriptTail with bounded delays looking for our clientNonce.

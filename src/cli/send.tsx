@@ -87,7 +87,7 @@ const verificationSchema = z
     attempts: z.number().int().min(0),
     checked: z.boolean(),
     messageId: z.string().optional(),
-    method: z.literal('clientNonce').optional(),
+    method: z.enum(['clientNonce', 'sendStatus']).optional(),
     reason: z.enum(['aborted', 'nonce-not-found', 'transcript-read-failed']).optional(),
     recoveredFromError: z.boolean().optional(),
     status: z.enum(['delivered', 'unknown']),
@@ -205,7 +205,7 @@ export default async function send({
     value.exitCode === 0
       ? value.delivery === 'unknown'
         ? `Sent to ${value.kind} ${value.name} (${value.id}); delivery unknown (check the thread before resending); envelope ${value.envelopeId}`
-        : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? ' (verified in thread)' : ''}; envelope ${value.envelopeId}`
+        : `Sent to ${value.kind} ${value.name} (${value.id})${value.messageId ? ` message ${value.messageId}` : ''}${value.verification?.status === 'delivered' ? (value.verification.method === 'sendStatus' ? ' (verified via server send status)' : ' (verified in thread)') : ''}; envelope ${value.envelopeId}`
       : value.error;
   return (
     <Agent.Result value={value}>
