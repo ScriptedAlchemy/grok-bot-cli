@@ -9,6 +9,15 @@ function stripTerminalControls(text) {
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
 }
 
+/** Strip terminal escape/control sequences while preserving newlines and tabs for multiline bodies. */
+function stripTerminalControlsMultiline(text) {
+  return String(text)
+    .replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b./g, "")
+    .replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
+}
+
 export function summarize(rec) {
   return {
     id: rec.id,
@@ -30,39 +39,63 @@ export function formatRecord(rec, all) {
   const members = rec.isGroup
     ? rec.memberIds.map((id) => {
         const m = all.find((r) => r.id === id);
-        return m ? m.name + " (" + id + ")" : id;
+        return m ? stripTerminalControls(m.name) + " (" + stripTerminalControls(id) + ")" : stripTerminalControls(id);
       }).join(", ")
     : "";
-  const title = rec.title ? " - " + rec.title : "";
-  const desc = rec.description ? "\n    " + rec.description : "";
+  const title = rec.title ? " - " + stripTerminalControls(rec.title) : "";
+  const desc = rec.description ? "\n    " + stripTerminalControlsMultiline(rec.description) : "";
   const avatar = rec.avatarShape || rec.avatarColor
-    ? "\n    avatar: " + [rec.avatarShape, rec.avatarColor].filter(Boolean).join(" ")
+    ? "\n    avatar: " + [rec.avatarShape, rec.avatarColor].filter(Boolean).map(stripTerminalControls).join(" ")
     : "";
   const settings = [];
-  if (rec.harness) settings.push("harness " + rec.harness);
+  if (rec.harness) settings.push("harness " + stripTerminalControls(rec.harness));
   if (rec.notifyOnAgentUpdates !== undefined) settings.push("notify " + (rec.notifyOnAgentUpdates ? "on" : "off"));
   if (rec.hiddenFromSidebar !== undefined) settings.push("hidden " + (rec.hiddenFromSidebar ? "on" : "off"));
   const settingsLine = settings.length ? "\n    " + settings.join(", ") : "";
   const extra = rec.isGroup ? "\n    members (" + rec.memberIds.length + "): " + (members || "(none)") : "";
-  return kind + "  " + rec.name + title + "\n    " + rec.id + desc + avatar + settingsLine + extra;
+  return kind + "  " + stripTerminalControls(rec.name) + title + "\n    " + stripTerminalControls(rec.id) + desc + avatar + settingsLine + extra;
 }
 
 export function formatTranscript(out, { full = false } = {}) {
   const rec = out.target;
   const payload = out.transcript || out.thread || {};
   const entries = transcriptEntries(payload);
-  const header = (rec.isGroup ? "group" : "bot") + "  " + rec.name + "\n    " + rec.id;
+  const header = (rec.isGroup ? "group" : "bot") + "  " + stripTerminalControls(rec.name) + "\n    " + stripTerminalControls(rec.id);
   if (!Array.isArray(entries) || entries.length === 0) {
     return header + "\n    (no messages)";
   }
   const lines = [header, ""];
   for (const e of entries) {
-    const role = e.role || e.kind || e.sender || e.type || "msg";
-    const text = entryText(e);
-    const id = e.id || "";
+    const role = stripTerminalControls(e.role || e.kind || e.sender || e.type || "msg");
+    const text = stripTerminalControlsMultiline(entryText(e));
+    const id = e.id ? stripTerminalControls(e.id) : "";
     lines.push("[" + role + (id ? " " + id : "") + "] " + (full ? text : truncateCliText(text)));
   }
   return lines.join("\n");
+}
+
+export function formatTranscriptMarkdown(out) {
+  const rec = out.target;
+  const entries = Array.isArray(out.entries) ? out.entries : transcriptEntries(out.transcript || out.thread || {});
+  const kind = rec.isGroup ? "group" : "bot";
+  const lines = [
+    `# ${stripTerminalControls(rec.name)} (${kind}: ${stripTerminalControls(rec.id)})`,
+    "",
+  ];
+  if (entries.length === 0) {
+    lines.push("_(no messages)_");
+    return lines.join("\n");
+  }
+  for (const e of entries) {
+    const role = stripTerminalControls(e.role || e.kind || e.sender || e.type || "message");
+    const id = e.id ? ` \`${stripTerminalControls(e.id)}\`` : "";
+    const ts = typeof e.timestampMs === "number" && Number.isFinite(e.timestampMs)
+      ? ` — ${new Date(e.timestampMs).toISOString()}`
+      : "";
+    const body = stripTerminalControlsMultiline(entryText(e));
+    lines.push(`### ${role}${id}${ts}`, "", body || "_(empty)_", "");
+  }
+  return lines.join("\n").trimEnd();
 }
 
 function truncateCliText(text, max = 400) {

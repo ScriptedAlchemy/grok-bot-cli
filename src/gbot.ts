@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import {
   connectGateway,
+  exportTranscript,
   getThread,
   getTranscriptTail,
   interruptAgentRun,
@@ -9,6 +10,7 @@ import {
   listServerAgents,
   probeGateway,
   rollBackConversation,
+  searchTranscripts,
   sendPrompt,
   startFreshConversation,
   waitForReply,
@@ -18,6 +20,7 @@ import { redactSecrets } from './core/url-policy.js';
 
 export {
   connectGateway,
+  exportTranscript,
   getThread,
   getTranscriptTail,
   interruptAgentRun,
@@ -25,6 +28,7 @@ export {
   listServerAgents,
   probeGateway,
   rollBackConversation,
+  searchTranscripts,
   sendPrompt,
   startFreshConversation,
   transcriptDelta,

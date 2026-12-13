@@ -28641,6 +28641,8 @@ var __webpack_modules__ = {
                     transcript: (ref, limit, options)=>gw.getTranscriptTail(session, ref, limit, options),
                     thread: (ref, rootId, options)=>gw.getThread(session, ref, rootId, options),
                     wait: (ref, options)=>gw.waitForReply(session, ref, options),
+                    exportTranscript: (ref, options)=>gw.exportTranscript(session, ref, options),
+                    search: (query, options)=>gw.searchTranscripts(session, query, options),
                     interrupt: (ref, options)=>gw.interruptAgentRun(session, ref, options),
                     fresh: (ref, options)=>gw.startFreshConversation(session, ref, options),
                     rollback: (ref, options)=>gw.rollBackConversation(session, ref, options),
@@ -28673,6 +28675,12 @@ var __webpack_modules__ = {
                 },
                 wait: async ()=>{
                     throw new files.StoreError("wait requires the live gateway");
+                },
+                exportTranscript: async ()=>{
+                    throw new files.StoreError("export requires the live gateway");
+                },
+                search: async ()=>{
+                    throw new files.StoreError("search requires the live gateway");
                 },
                 interrupt: async ()=>{
                     throw new files.StoreError("interrupt requires the live gateway");
@@ -29170,6 +29178,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function stripTerminalControls(text) {
             return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b./g, "").replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
         }
+        function stripTerminalControlsMultiline(text) {
+            return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b./g, "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
+        }
         function summarize(rec) {
             return {
                 id: rec.id,
@@ -29195,27 +29206,27 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const kind = rec.isGroup ? "group" : "bot";
             const members = rec.isGroup ? rec.memberIds.map((id)=>{
                 const m = all.find((r)=>r.id === id);
-                return m ? m.name + " (" + id + ")" : id;
+                return m ? stripTerminalControls(m.name) + " (" + stripTerminalControls(id) + ")" : stripTerminalControls(id);
             }).join(", ") : "";
-            const title = rec.title ? " - " + rec.title : "";
-            const desc = rec.description ? "\n    " + rec.description : "";
+            const title = rec.title ? " - " + stripTerminalControls(rec.title) : "";
+            const desc = rec.description ? "\n    " + stripTerminalControlsMultiline(rec.description) : "";
             const avatar = rec.avatarShape || rec.avatarColor ? "\n    avatar: " + [
                 rec.avatarShape,
                 rec.avatarColor
-            ].filter(Boolean).join(" ") : "";
+            ].filter(Boolean).map(stripTerminalControls).join(" ") : "";
             const settings = [];
-            if (rec.harness) settings.push("harness " + rec.harness);
+            if (rec.harness) settings.push("harness " + stripTerminalControls(rec.harness));
             if (rec.notifyOnAgentUpdates !== undefined) settings.push("notify " + (rec.notifyOnAgentUpdates ? "on" : "off"));
             if (rec.hiddenFromSidebar !== undefined) settings.push("hidden " + (rec.hiddenFromSidebar ? "on" : "off"));
             const settingsLine = settings.length ? "\n    " + settings.join(", ") : "";
             const extra = rec.isGroup ? "\n    members (" + rec.memberIds.length + "): " + (members || "(none)") : "";
-            return kind + "  " + rec.name + title + "\n    " + rec.id + desc + avatar + settingsLine + extra;
+            return kind + "  " + stripTerminalControls(rec.name) + title + "\n    " + stripTerminalControls(rec.id) + desc + avatar + settingsLine + extra;
         }
         function formatTranscript(out, { full = false } = {}) {
             const rec = out.target;
             const payload = out.transcript || out.thread || {};
             const entries = transcriptEntries(payload);
-            const header = (rec.isGroup ? "group" : "bot") + "  " + rec.name + "\n    " + rec.id;
+            const header = (rec.isGroup ? "group" : "bot") + "  " + stripTerminalControls(rec.name) + "\n    " + stripTerminalControls(rec.id);
             if (!Array.isArray(entries) || entries.length === 0) {
                 return header + "\n    (no messages)";
             }
@@ -29224,12 +29235,33 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 ""
             ];
             for (const e of entries){
-                const role = e.role || e.kind || e.sender || e.type || "msg";
-                const text = entryText(e);
-                const id = e.id || "";
+                const role = stripTerminalControls(e.role || e.kind || e.sender || e.type || "msg");
+                const text = stripTerminalControlsMultiline(entryText(e));
+                const id = e.id ? stripTerminalControls(e.id) : "";
                 lines.push("[" + role + (id ? " " + id : "") + "] " + (full ? text : truncateCliText(text)));
             }
             return lines.join("\n");
+        }
+        function formatTranscriptMarkdown(out) {
+            const rec = out.target;
+            const entries = Array.isArray(out.entries) ? out.entries : transcriptEntries(out.transcript || out.thread || {});
+            const kind = rec.isGroup ? "group" : "bot";
+            const lines = [
+                `# ${stripTerminalControls(rec.name)} (${kind}: ${stripTerminalControls(rec.id)})`,
+                ""
+            ];
+            if (entries.length === 0) {
+                lines.push("_(no messages)_");
+                return lines.join("\n");
+            }
+            for (const e of entries){
+                const role = stripTerminalControls(e.role || e.kind || e.sender || e.type || "message");
+                const id = e.id ? ` \`${stripTerminalControls(e.id)}\`` : "";
+                const ts = typeof e.timestampMs === "number" && Number.isFinite(e.timestampMs) ? ` — ${new Date(e.timestampMs).toISOString()}` : "";
+                const body = stripTerminalControlsMultiline(entryText(e));
+                lines.push(`### ${role}${id}${ts}`, "", body || "_(empty)_", "");
+            }
+            return lines.join("\n").trimEnd();
         }
         function truncateCliText(text, max = 400) {
             if (text.length <= max) return text;
@@ -29401,7 +29433,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             "listAgents",
             "getAgentWorkflows",
             "getAgentTranscriptTail",
-            "getAgentThread"
+            "getAgentTranscriptPage",
+            "getAgentThread",
+            "searchConversation"
         ]);
         const reconnectStates = new WeakMap();
         function assertGatewayActive(signal) {
@@ -30061,10 +30095,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (Object.keys(extras).length && rec?.id) return updateAgent(session, rec.id, extras);
             return rec;
         }
-        async function setGroupMembers(session, groupRef, memberRefs) {
-            const records = await listAgents(session);
-            const group = resolveFromList(records, groupRef);
-            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+        async function applyGroupMembers(session, records, group, memberRefs) {
             const memberAgentIds = normalizeMemberIds(records, memberRefs);
             const data = await gatewayCall(session, "setGroupMembers", {
                 id: group.id,
@@ -30075,6 +30106,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 memberIds: memberAgentIds,
                 isGroup: true
             };
+        }
+        async function setGroupMembers(session, groupRef, memberRefs) {
+            const records = await listAgents(session);
+            const group = resolveFromList(records, groupRef);
+            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+            return applyGroupMembers(session, records, group, memberRefs);
         }
         async function addGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -30087,7 +30124,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     member.id
                 ])
             ];
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         async function removeGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -30095,7 +30132,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
             const member = resolveFromList(records, memberRef);
             const next = group.memberIds.filter((id)=>id !== member.id);
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         const SERVER_USER_MESSAGE_DELIVERIES = new Map([
             [
@@ -30763,29 +30800,298 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found"
             };
         }
+        function parseOptionalNonNegativeInt(value, label) {
+            if (value === undefined || value === null) return undefined;
+            const num = Number(value);
+            if (!Number.isInteger(num) || num < 0) {
+                throw new GatewayError(`${label} must be a non-negative integer.`);
+            }
+            return num;
+        }
+        function parseOptionalTimestampMs(value, label) {
+            if (value === undefined || value === null) return undefined;
+            if (typeof value === "number") {
+                if (!Number.isFinite(value) || value < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return Math.trunc(value);
+            }
+            const str = String(value).trim();
+            if (!str) return undefined;
+            if (/^\d+$/.test(str)) {
+                const num = Number(str);
+                if (!Number.isSafeInteger(num) || num < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return num;
+            }
+            const parsed = Date.parse(str);
+            if (!Number.isFinite(parsed) || parsed < 0) {
+                throw new GatewayError(`Invalid ${label} timestamp "${value}". Use ISO-8601 or epoch milliseconds.`);
+            }
+            return parsed;
+        }
+        async function fetchTranscriptPageById(session, agentId, limit, { beforeSeq, sinceMs, untilMs, signal } = {}) {
+            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
+            const seq = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const since = parseOptionalTimestampMs(sinceMs, "since");
+            const until = parseOptionalTimestampMs(untilMs, "until");
+            if (since !== undefined && until !== undefined && since > until) {
+                throw new GatewayError("since must be earlier than or equal to until.");
+            }
+            if (since !== undefined || until !== undefined) {
+                const body = {
+                    id: agentId,
+                    limit: bounded,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...since !== undefined ? {
+                        sinceMs: since
+                    } : {},
+                    untilMs: until !== undefined ? until : Date.now()
+                };
+                return gatewayCall(session, "getAgentTranscriptPage", body, {
+                    signal
+                });
+            }
+            const body = {
+                id: agentId,
+                limit: bounded,
+                ...seq !== undefined ? {
+                    beforeSeq: seq
+                } : {}
+            };
+            return gatewayCall(session, "getAgentTranscriptTail", body, {
+                signal
+            });
+        }
         async function getTranscriptTail(session, ref, limit = 40, options = {}) {
             const rec = await resolveRef(session, ref, {
                 signal: options?.signal
             });
-            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-            const body = {
-                id: rec.id,
-                limit: bounded
-            };
-            if (options && options.beforeSeq !== undefined && options.beforeSeq !== null) {
-                const seq = Number(options.beforeSeq);
-                if (!Number.isInteger(seq) || seq < 0) {
-                    throw new GatewayError("beforeSeq must be a non-negative integer.");
-                }
-                body.beforeSeq = seq;
-            }
-            const data = await gatewayCall(session, "getAgentTranscriptTail", body, {
-                signal: options?.signal
-            });
+            const data = await fetchTranscriptPageById(session, rec.id, limit, options);
             return {
                 target: rec,
                 transcript: data
             };
+        }
+        async function exportTranscript(session, ref, options = {}) {
+            const { beforeSeq, sinceMs, untilMs, limit = 500, maxPages = 25, pageSize = 200, signal } = options;
+            const maxEntries = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 5000);
+            const boundedPages = Math.min(Math.max(Math.trunc(Number(maxPages) || 25), 1), 100);
+            const boundedPageSize = Math.min(Math.max(Math.trunc(Number(pageSize) || 200), 1), 200);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            let cursor = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const seenIds = new Set();
+            const collected = [];
+            let pages = 0;
+            let truncated = false;
+            let nextBeforeSeq;
+            for(let pageIndex = 0; pageIndex < boundedPages; pageIndex += 1){
+                assertGatewayActive(signal);
+                const remaining = maxEntries - collected.length;
+                if (remaining <= 0) {
+                    truncated = nextBeforeSeq !== undefined;
+                    break;
+                }
+                const reqLimit = Math.min(boundedPageSize, remaining);
+                const data = await fetchTranscriptPageById(session, target.id, reqLimit, {
+                    beforeSeq: cursor,
+                    sinceMs,
+                    untilMs,
+                    signal
+                });
+                pages += 1;
+                const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+                const deduped = [];
+                for (const entry of rawEntries){
+                    const id = sourceEntryId(entry);
+                    if (id) {
+                        if (seenIds.has(id)) continue;
+                        seenIds.add(id);
+                    }
+                    deduped.push(entry);
+                }
+                if (deduped.length > 0) {
+                    collected.unshift(...deduped);
+                }
+                const rawNext = data?.nextBeforeSeq;
+                const candidateNext = typeof rawNext === "number" && Number.isInteger(rawNext) && rawNext > 0 ? rawNext : undefined;
+                if (candidateNext === undefined || cursor !== undefined && candidateNext >= cursor) {
+                    nextBeforeSeq = undefined;
+                    break;
+                }
+                nextBeforeSeq = candidateNext;
+                cursor = candidateNext;
+                if (collected.length >= maxEntries || pageIndex === boundedPages - 1) {
+                    truncated = true;
+                    break;
+                }
+            }
+            const finalEntries = collected.length > maxEntries ? collected.slice(-maxEntries) : collected;
+            return {
+                target,
+                entries: finalEntries,
+                pages,
+                truncated,
+                ...nextBeforeSeq !== undefined ? {
+                    nextBeforeSeq
+                } : {}
+            };
+        }
+        function normalizeServerSearchMatch(raw) {
+            if (!raw || typeof raw !== "object") return null;
+            const agentId = pick(raw, "agentId", "agent_id") || "";
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = raw.role === "user" ? "user" : typeof raw.role === "string" && raw.role ? raw.role : "assistant";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        function normalizeBoxSearchMatch(raw, fallbackAgentId) {
+            if (!raw || typeof raw !== "object") return null;
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const agentId = pick(raw, "agentId", "agent_id") || fallbackAgentId || "";
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = typeof raw.role === "string" && raw.role ? raw.role : typeof raw.kind === "string" && raw.kind ? raw.kind : "message";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.content === "string" ? raw.content : raw.message && typeof raw.message === "object" && typeof raw.message.content === "string" ? raw.message.content : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        async function searchTranscripts(session, query, options = {}) {
+            const q = String(query ?? "").trim();
+            if (!q) throw new GatewayError("Search query cannot be empty.");
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(options.limit) || 20), 1), 200);
+            const seq = parseOptionalNonNegativeInt(options.beforeSeq, "beforeSeq");
+            const continuation = typeof options.continuation === "string" && options.continuation.trim() ? options.continuation.trim() : undefined;
+            const { signal, appSessionOptions } = options;
+            assertGatewayActive(signal);
+            const searchViaServer = async (creds, agentId)=>{
+                const payload = {
+                    target: 1,
+                    query: q,
+                    limit: boundedLimit,
+                    ...agentId ? {
+                        agentId
+                    } : {},
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...continuation ? {
+                        continuation
+                    } : {}
+                };
+                const data = await backendCall(creds, "SearchGrokBotTranscripts", payload, {
+                    signal
+                });
+                const rawMatches = Array.isArray(data?.messageMatches) ? data.messageMatches : Array.isArray(data?.message_matches) ? data.message_matches : [];
+                const matches = rawMatches.map(normalizeServerSearchMatch).filter(Boolean);
+                const nextCont = pick(data, "continuation");
+                const complete = Boolean(data?.complete);
+                const coverage = nextCont ? "resumable" : complete ? "complete" : "recent";
+                return {
+                    route: "server",
+                    query: q,
+                    matches,
+                    coverage,
+                    complete,
+                    ...nextCont ? {
+                        continuation: String(nextCont)
+                    } : {}
+                };
+            };
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            if (options.target === undefined || options.target === null || String(options.target).trim() === "") {
+                if (!creds) {
+                    throw new GatewayError("Global cloud search requires active Grok Bot account credentials or CURSOR_ACCESS_TOKEN (or pass a target bot/group to search via the box gateway).", {
+                        method: "SearchGrokBotTranscripts",
+                        reason: "auth-failed",
+                        hint: "Sign in to Grok Bot desktop, set CURSOR_ACCESS_TOKEN, or pass a <target> bot/group name."
+                    });
+                }
+                return searchViaServer(creds, undefined);
+            }
+            const target = await resolveRef(session, options.target, {
+                signal,
+                appSessionOptions,
+                fallbackToBackend: true
+            });
+            if ((target.harness === "temporal" || continuation !== undefined) && creds) {
+                const out = await searchViaServer(creds, target.id);
+                return {
+                    ...out,
+                    target
+                };
+            }
+            try {
+                const data = await gatewayCall(session, "searchConversation", {
+                    agentId: target.id,
+                    query: q,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    limit: boundedLimit
+                }, {
+                    signal
+                });
+                const rawList = Array.isArray(data) ? data : Array.isArray(data?.matches) ? data.matches : Array.isArray(data?.entries) ? data.entries : Array.isArray(data?.results) ? data.results : [];
+                const matches = rawList.map((m)=>normalizeBoxSearchMatch(m, target.id)).filter(Boolean);
+                const nextBeforeSeq = typeof data?.nextBeforeSeq === "number" && Number.isInteger(data.nextBeforeSeq) && data.nextBeforeSeq > 0 ? data.nextBeforeSeq : undefined;
+                return {
+                    route: "box",
+                    target,
+                    query: q,
+                    matches,
+                    coverage: nextBeforeSeq !== undefined ? "resumable" : "complete",
+                    complete: nextBeforeSeq === undefined,
+                    ...nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq
+                    } : {}
+                };
+            } catch (boxErr) {
+                if (creds && boxErr instanceof GatewayError && (isServerBotBoxRejection(boxErr) || BACKEND_FALLBACK_REASONS.has(boxErr.reason))) {
+                    const out = await searchViaServer(creds, target.id);
+                    return {
+                        ...out,
+                        target
+                    };
+                }
+                throw boxErr;
+            }
         }
         async function getThread(session, ref, rootId, options = {}) {
             const rec = await resolveRef(session, ref, {
@@ -32098,13 +32404,13 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!payload || typeof payload !== "object") return [];
             return Array.isArray(payload.entries) ? payload.entries : [];
         }
-        function sourceEntryId(entry) {
+        function sourceEntryId1(entry) {
             if (!entry || typeof entry !== "object") return "";
             return typeof entry.id === "string" ? entry.id : "";
         }
         function lastSourceId(entries, fallback = "") {
             for(let index = entries.length - 1; index >= 0; index -= 1){
-                const id = sourceEntryId(entries[index]);
+                const id = sourceEntryId1(entries[index]);
                 if (id) return id;
             }
             return fallback;
@@ -32113,7 +32419,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
             const page = transcriptEntries1(payload).slice(-bounded);
             if (after === undefined) {
-                const gapReset = page.length > 0 && !sourceEntryId(page[page.length - 1]);
+                const gapReset = page.length > 0 && !sourceEntryId1(page[page.length - 1]);
                 return {
                     cursor: lastSourceId(page),
                     entries: page,
@@ -32121,7 +32427,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     gapReset
                 };
             }
-            const afterIndex = page.findIndex((entry)=>sourceEntryId(entry) === after);
+            const afterIndex = page.findIndex((entry)=>sourceEntryId1(entry) === after);
             if (afterIndex === -1) {
                 return {
                     cursor: lastSourceId(page),
@@ -32131,7 +32437,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 };
             }
             const entries = page.slice(afterIndex + 1);
-            if (entries.length > 0 && !sourceEntryId(entries[entries.length - 1])) {
+            if (entries.length > 0 && !sourceEntryId1(entries[entries.length - 1])) {
                 return {
                     cursor: lastSourceId(page),
                     entries: page,
@@ -32148,7 +32454,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         }
         __webpack_require__.d(__webpack_exports__, {
             N3: ()=>transcriptDelta,
-            p2: ()=>sourceEntryId,
+            p2: ()=>sourceEntryId1,
             u0: ()=>entryText1,
             xw: ()=>transcriptEntries1
         });

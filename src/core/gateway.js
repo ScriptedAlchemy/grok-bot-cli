@@ -102,7 +102,14 @@ function classifySessionError(error) {
 // ponytail: fixed 30 s deadline and buffered byte cap; upgrade path is per-method budgets plus streaming reads.
 const GATEWAY_TIMEOUT_MS = 30000;
 export const GATEWAY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
-const READ_ONLY_METHODS = new Set(["listAgents", "getAgentWorkflows", "getAgentTranscriptTail", "getAgentThread"]);
+const READ_ONLY_METHODS = new Set([
+  "listAgents",
+  "getAgentWorkflows",
+  "getAgentTranscriptTail",
+  "getAgentTranscriptPage",
+  "getAgentThread",
+  "searchConversation",
+]);
 const reconnectStates = new WeakMap();
 
 function assertGatewayActive(signal) {
@@ -698,10 +705,7 @@ export async function createGroup(session, input) {
   return rec;
 }
 
-export async function setGroupMembers(session, groupRef, memberRefs) {
-  const records = await listAgents(session);
-  const group = resolveFromList(records, groupRef);
-  if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+async function applyGroupMembers(session, records, group, memberRefs) {
   const memberAgentIds = normalizeMemberIds(records, memberRefs);
   const data = await gatewayCall(session, "setGroupMembers", {
     id: group.id,
@@ -710,13 +714,20 @@ export async function setGroupMembers(session, groupRef, memberRefs) {
   return unwrapOne(data) || { ...group, memberIds: memberAgentIds, isGroup: true };
 }
 
+export async function setGroupMembers(session, groupRef, memberRefs) {
+  const records = await listAgents(session);
+  const group = resolveFromList(records, groupRef);
+  if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+  return applyGroupMembers(session, records, group, memberRefs);
+}
+
 export async function addGroupMember(session, groupRef, memberRef) {
   const records = await listAgents(session);
   const group = resolveFromList(records, groupRef);
   if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
   const member = resolveFromList(records, memberRef);
   const next = [...new Set([...group.memberIds, member.id])];
-  return setGroupMembers(session, group.id, next);
+  return applyGroupMembers(session, records, group, next);
 }
 
 export async function removeGroupMember(session, groupRef, memberRef) {
@@ -725,7 +736,7 @@ export async function removeGroupMember(session, groupRef, memberRef) {
   if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
   const member = resolveFromList(records, memberRef);
   const next = group.memberIds.filter((id) => id !== member.id);
-  return setGroupMembers(session, group.id, next);
+  return applyGroupMembers(session, records, group, next);
 }
 
 const SERVER_USER_MESSAGE_DELIVERIES = new Map([
@@ -1233,19 +1244,313 @@ async function verifySendInTranscript(session, agentId, clientNonce, { signal, d
   };
 }
 
+function parseOptionalNonNegativeInt(value, label) {
+  if (value === undefined || value === null) return undefined;
+  const num = Number(value);
+  if (!Number.isInteger(num) || num < 0) {
+    throw new GatewayError(`${label} must be a non-negative integer.`);
+  }
+  return num;
+}
+
+function parseOptionalTimestampMs(value, label) {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "number") {
+    if (!Number.isFinite(value) || value < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+    return Math.trunc(value);
+  }
+  const str = String(value).trim();
+  if (!str) return undefined;
+  if (/^\d+$/.test(str)) {
+    const num = Number(str);
+    if (!Number.isSafeInteger(num) || num < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+    return num;
+  }
+  const parsed = Date.parse(str);
+  if (!Number.isFinite(parsed) || parsed < 0) {
+    throw new GatewayError(`Invalid ${label} timestamp "${value}". Use ISO-8601 or epoch milliseconds.`);
+  }
+  return parsed;
+}
+
+async function fetchTranscriptPageById(session, agentId, limit, { beforeSeq, sinceMs, untilMs, signal } = {}) {
+  const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
+  const seq = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+  const since = parseOptionalTimestampMs(sinceMs, "since");
+  const until = parseOptionalTimestampMs(untilMs, "until");
+  if (since !== undefined && until !== undefined && since > until) {
+    throw new GatewayError("since must be earlier than or equal to until.");
+  }
+  if (since !== undefined || until !== undefined) {
+    // Desktop 1.11.1 rEn: getAgentTranscriptPage requires untilMs (rpcNumber).
+    const body = {
+      id: agentId,
+      limit: bounded,
+      ...(seq !== undefined ? { beforeSeq: seq } : {}),
+      ...(since !== undefined ? { sinceMs: since } : {}),
+      untilMs: until !== undefined ? until : Date.now(),
+    };
+    return gatewayCall(session, "getAgentTranscriptPage", body, { signal });
+  }
+  const body = {
+    id: agentId,
+    limit: bounded,
+    ...(seq !== undefined ? { beforeSeq: seq } : {}),
+  };
+  return gatewayCall(session, "getAgentTranscriptTail", body, { signal });
+}
+
 export async function getTranscriptTail(session, ref, limit = 40, options = {}) {
   const rec = await resolveRef(session, ref, { signal: options?.signal });
-  const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-  const body = { id: rec.id, limit: bounded };
-  if (options && options.beforeSeq !== undefined && options.beforeSeq !== null) {
-    const seq = Number(options.beforeSeq);
-    if (!Number.isInteger(seq) || seq < 0) {
-      throw new GatewayError("beforeSeq must be a non-negative integer.");
-    }
-    body.beforeSeq = seq;
-  }
-  const data = await gatewayCall(session, "getAgentTranscriptTail", body, { signal: options?.signal });
+  const data = await fetchTranscriptPageById(session, rec.id, limit, options);
   return { target: rec, transcript: data };
+}
+
+export async function exportTranscript(session, ref, options = {}) {
+  const {
+    beforeSeq,
+    sinceMs,
+    untilMs,
+    limit = 500,
+    maxPages = 25,
+    pageSize = 200,
+    signal,
+  } = options;
+  const maxEntries = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 5000);
+  const boundedPages = Math.min(Math.max(Math.trunc(Number(maxPages) || 25), 1), 100);
+  const boundedPageSize = Math.min(Math.max(Math.trunc(Number(pageSize) || 200), 1), 200);
+
+  const target = await resolveRef(session, ref, { signal });
+  let cursor = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+  const seenIds = new Set();
+  const collected = [];
+  let pages = 0;
+  let truncated = false;
+  let nextBeforeSeq;
+
+  for (let pageIndex = 0; pageIndex < boundedPages; pageIndex += 1) {
+    assertGatewayActive(signal);
+    const remaining = maxEntries - collected.length;
+    if (remaining <= 0) {
+      truncated = nextBeforeSeq !== undefined;
+      break;
+    }
+    const reqLimit = Math.min(boundedPageSize, remaining);
+    const data = await fetchTranscriptPageById(session, target.id, reqLimit, {
+      beforeSeq: cursor,
+      sinceMs,
+      untilMs,
+      signal,
+    });
+    pages += 1;
+    const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+    const deduped = [];
+    for (const entry of rawEntries) {
+      const id = sourceEntryId(entry);
+      if (id) {
+        if (seenIds.has(id)) continue;
+        seenIds.add(id);
+      }
+      deduped.push(entry);
+    }
+    if (deduped.length > 0) {
+      collected.unshift(...deduped);
+    }
+    const rawNext = data?.nextBeforeSeq;
+    const candidateNext =
+      typeof rawNext === "number" && Number.isInteger(rawNext) && rawNext > 0
+        ? rawNext
+        : undefined;
+    if (candidateNext === undefined || (cursor !== undefined && candidateNext >= cursor)) {
+      nextBeforeSeq = undefined;
+      break;
+    }
+    nextBeforeSeq = candidateNext;
+    cursor = candidateNext;
+    if (collected.length >= maxEntries || pageIndex === boundedPages - 1) {
+      truncated = true;
+      break;
+    }
+  }
+
+  const finalEntries = collected.length > maxEntries ? collected.slice(-maxEntries) : collected;
+  return {
+    target,
+    entries: finalEntries,
+    pages,
+    truncated,
+    ...(nextBeforeSeq !== undefined ? { nextBeforeSeq } : {}),
+  };
+}
+
+function normalizeServerSearchMatch(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const agentId = pick(raw, "agentId", "agent_id") || "";
+  const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+  if (!entryId) return null;
+  const seqRaw = pick(raw, "seq");
+  const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+  const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+  const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+  const role = raw.role === "user" ? "user" : typeof raw.role === "string" && raw.role ? raw.role : "assistant";
+  const snippet = typeof raw.snippet === "string"
+    ? raw.snippet
+    : typeof raw.text === "string"
+      ? raw.text
+      : typeof raw.preview === "string"
+        ? raw.preview
+        : "";
+  return {
+    ...(agentId ? { agentId: String(agentId) } : {}),
+    entryId: String(entryId),
+    ...(seq !== undefined ? { seq } : {}),
+    role,
+    ...(timestampMs !== undefined ? { timestampMs } : {}),
+    snippet,
+  };
+}
+
+function normalizeBoxSearchMatch(raw, fallbackAgentId) {
+  if (!raw || typeof raw !== "object") return null;
+  const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+  if (!entryId) return null;
+  const agentId = pick(raw, "agentId", "agent_id") || fallbackAgentId || "";
+  const seqRaw = pick(raw, "seq");
+  const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+  const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+  const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+  const role = typeof raw.role === "string" && raw.role ? raw.role : typeof raw.kind === "string" && raw.kind ? raw.kind : "message";
+  const snippet =
+    typeof raw.snippet === "string"
+      ? raw.snippet
+      : typeof raw.text === "string"
+        ? raw.text
+        : typeof raw.content === "string"
+          ? raw.content
+          : raw.message && typeof raw.message === "object" && typeof raw.message.content === "string"
+            ? raw.message.content
+            : typeof raw.preview === "string"
+              ? raw.preview
+              : "";
+  return {
+    ...(agentId ? { agentId: String(agentId) } : {}),
+    entryId: String(entryId),
+    ...(seq !== undefined ? { seq } : {}),
+    role,
+    ...(timestampMs !== undefined ? { timestampMs } : {}),
+    snippet,
+  };
+}
+
+export async function searchTranscripts(session, query, options = {}) {
+  const q = String(query ?? "").trim();
+  if (!q) throw new GatewayError("Search query cannot be empty.");
+  const boundedLimit = Math.min(Math.max(Math.trunc(Number(options.limit) || 20), 1), 200);
+  const seq = parseOptionalNonNegativeInt(options.beforeSeq, "beforeSeq");
+  const continuation = typeof options.continuation === "string" && options.continuation.trim()
+    ? options.continuation.trim()
+    : undefined;
+  const { signal, appSessionOptions } = options;
+  assertGatewayActive(signal);
+
+  const searchViaServer = async (creds, agentId) => {
+    // Desktop 1.11.1 SearchGrokBotTranscriptsRequest: target 1 = MESSAGES
+    const payload = {
+      target: 1,
+      query: q,
+      limit: boundedLimit,
+      ...(agentId ? { agentId } : {}),
+      ...(seq !== undefined ? { beforeSeq: seq } : {}),
+      ...(continuation ? { continuation } : {}),
+    };
+    const data = await backendCall(creds, "SearchGrokBotTranscripts", payload, { signal });
+    const rawMatches = Array.isArray(data?.messageMatches)
+      ? data.messageMatches
+      : Array.isArray(data?.message_matches)
+        ? data.message_matches
+        : [];
+    const matches = rawMatches.map(normalizeServerSearchMatch).filter(Boolean);
+    const nextCont = pick(data, "continuation");
+    const complete = Boolean(data?.complete);
+    const coverage = nextCont ? "resumable" : complete ? "complete" : "recent";
+    return {
+      route: "server",
+      query: q,
+      matches,
+      coverage,
+      complete,
+      ...(nextCont ? { continuation: String(nextCont) } : {}),
+    };
+  };
+
+  const creds = resolveBackendCredentials(session, { appSessionOptions });
+
+  if (options.target === undefined || options.target === null || String(options.target).trim() === "") {
+    if (!creds) {
+      throw new GatewayError(
+        "Global cloud search requires active Grok Bot account credentials or CURSOR_ACCESS_TOKEN (or pass a target bot/group to search via the box gateway).",
+        {
+          method: "SearchGrokBotTranscripts",
+          reason: "auth-failed",
+          hint: "Sign in to Grok Bot desktop, set CURSOR_ACCESS_TOKEN, or pass a <target> bot/group name.",
+        },
+      );
+    }
+    return searchViaServer(creds, undefined);
+  }
+
+  const target = await resolveRef(session, options.target, { signal, appSessionOptions, fallbackToBackend: true });
+  if ((target.harness === "temporal" || continuation !== undefined) && creds) {
+    const out = await searchViaServer(creds, target.id);
+    return { ...out, target };
+  }
+
+  try {
+    const data = await gatewayCall(
+      session,
+      "searchConversation",
+      {
+        agentId: target.id,
+        query: q,
+        ...(seq !== undefined ? { beforeSeq: seq } : {}),
+        limit: boundedLimit,
+      },
+      { signal },
+    );
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(data?.matches)
+        ? data.matches
+        : Array.isArray(data?.entries)
+          ? data.entries
+          : Array.isArray(data?.results)
+            ? data.results
+            : [];
+    const matches = rawList.map((m) => normalizeBoxSearchMatch(m, target.id)).filter(Boolean);
+    const nextBeforeSeq =
+      typeof data?.nextBeforeSeq === "number" && Number.isInteger(data.nextBeforeSeq) && data.nextBeforeSeq > 0
+        ? data.nextBeforeSeq
+        : undefined;
+    return {
+      route: "box",
+      target,
+      query: q,
+      matches,
+      coverage: nextBeforeSeq !== undefined ? "resumable" : "complete",
+      complete: nextBeforeSeq === undefined,
+      ...(nextBeforeSeq !== undefined ? { nextBeforeSeq } : {}),
+    };
+  } catch (boxErr) {
+    if (
+      creds &&
+      boxErr instanceof GatewayError &&
+      (isServerBotBoxRejection(boxErr) || BACKEND_FALLBACK_REASONS.has(boxErr.reason))
+    ) {
+      const out = await searchViaServer(creds, target.id);
+      return { ...out, target };
+    }
+    throw boxErr;
+  }
 }
 
 export async function getThread(session, ref, rootId, options = {}) {

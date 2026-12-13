@@ -25655,7 +25655,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             "listAgents",
             "getAgentWorkflows",
             "getAgentTranscriptTail",
-            "getAgentThread"
+            "getAgentTranscriptPage",
+            "getAgentThread",
+            "searchConversation"
         ]);
         const reconnectStates = new WeakMap();
         function assertGatewayActive(signal) {
@@ -26315,10 +26317,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (Object.keys(extras).length && rec?.id) return updateAgent(session, rec.id, extras);
             return rec;
         }
-        async function setGroupMembers(session, groupRef, memberRefs) {
-            const records = await listAgents(session);
-            const group = resolveFromList(records, groupRef);
-            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+        async function applyGroupMembers(session, records, group, memberRefs) {
             const memberAgentIds = normalizeMemberIds(records, memberRefs);
             const data = await gatewayCall(session, "setGroupMembers", {
                 id: group.id,
@@ -26329,6 +26328,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 memberIds: memberAgentIds,
                 isGroup: true
             };
+        }
+        async function setGroupMembers(session, groupRef, memberRefs) {
+            const records = await listAgents(session);
+            const group = resolveFromList(records, groupRef);
+            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+            return applyGroupMembers(session, records, group, memberRefs);
         }
         async function addGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -26341,7 +26346,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     member.id
                 ])
             ];
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         async function removeGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -26349,7 +26354,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
             const member = resolveFromList(records, memberRef);
             const next = group.memberIds.filter((id)=>id !== member.id);
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         const SERVER_USER_MESSAGE_DELIVERIES = new Map([
             [
@@ -27017,29 +27022,298 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found"
             };
         }
+        function parseOptionalNonNegativeInt(value, label) {
+            if (value === undefined || value === null) return undefined;
+            const num = Number(value);
+            if (!Number.isInteger(num) || num < 0) {
+                throw new GatewayError(`${label} must be a non-negative integer.`);
+            }
+            return num;
+        }
+        function parseOptionalTimestampMs(value, label) {
+            if (value === undefined || value === null) return undefined;
+            if (typeof value === "number") {
+                if (!Number.isFinite(value) || value < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return Math.trunc(value);
+            }
+            const str = String(value).trim();
+            if (!str) return undefined;
+            if (/^\d+$/.test(str)) {
+                const num = Number(str);
+                if (!Number.isSafeInteger(num) || num < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return num;
+            }
+            const parsed = Date.parse(str);
+            if (!Number.isFinite(parsed) || parsed < 0) {
+                throw new GatewayError(`Invalid ${label} timestamp "${value}". Use ISO-8601 or epoch milliseconds.`);
+            }
+            return parsed;
+        }
+        async function fetchTranscriptPageById(session, agentId, limit, { beforeSeq, sinceMs, untilMs, signal } = {}) {
+            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
+            const seq = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const since = parseOptionalTimestampMs(sinceMs, "since");
+            const until = parseOptionalTimestampMs(untilMs, "until");
+            if (since !== undefined && until !== undefined && since > until) {
+                throw new GatewayError("since must be earlier than or equal to until.");
+            }
+            if (since !== undefined || until !== undefined) {
+                const body = {
+                    id: agentId,
+                    limit: bounded,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...since !== undefined ? {
+                        sinceMs: since
+                    } : {},
+                    untilMs: until !== undefined ? until : Date.now()
+                };
+                return gatewayCall(session, "getAgentTranscriptPage", body, {
+                    signal
+                });
+            }
+            const body = {
+                id: agentId,
+                limit: bounded,
+                ...seq !== undefined ? {
+                    beforeSeq: seq
+                } : {}
+            };
+            return gatewayCall(session, "getAgentTranscriptTail", body, {
+                signal
+            });
+        }
         async function getTranscriptTail(session, ref, limit = 40, options = {}) {
             const rec = await resolveRef(session, ref, {
                 signal: options?.signal
             });
-            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-            const body = {
-                id: rec.id,
-                limit: bounded
-            };
-            if (options && options.beforeSeq !== undefined && options.beforeSeq !== null) {
-                const seq = Number(options.beforeSeq);
-                if (!Number.isInteger(seq) || seq < 0) {
-                    throw new GatewayError("beforeSeq must be a non-negative integer.");
-                }
-                body.beforeSeq = seq;
-            }
-            const data = await gatewayCall(session, "getAgentTranscriptTail", body, {
-                signal: options?.signal
-            });
+            const data = await fetchTranscriptPageById(session, rec.id, limit, options);
             return {
                 target: rec,
                 transcript: data
             };
+        }
+        async function exportTranscript(session, ref, options = {}) {
+            const { beforeSeq, sinceMs, untilMs, limit = 500, maxPages = 25, pageSize = 200, signal } = options;
+            const maxEntries = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 5000);
+            const boundedPages = Math.min(Math.max(Math.trunc(Number(maxPages) || 25), 1), 100);
+            const boundedPageSize = Math.min(Math.max(Math.trunc(Number(pageSize) || 200), 1), 200);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            let cursor = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const seenIds = new Set();
+            const collected = [];
+            let pages = 0;
+            let truncated = false;
+            let nextBeforeSeq;
+            for(let pageIndex = 0; pageIndex < boundedPages; pageIndex += 1){
+                assertGatewayActive(signal);
+                const remaining = maxEntries - collected.length;
+                if (remaining <= 0) {
+                    truncated = nextBeforeSeq !== undefined;
+                    break;
+                }
+                const reqLimit = Math.min(boundedPageSize, remaining);
+                const data = await fetchTranscriptPageById(session, target.id, reqLimit, {
+                    beforeSeq: cursor,
+                    sinceMs,
+                    untilMs,
+                    signal
+                });
+                pages += 1;
+                const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+                const deduped = [];
+                for (const entry of rawEntries){
+                    const id = sourceEntryId(entry);
+                    if (id) {
+                        if (seenIds.has(id)) continue;
+                        seenIds.add(id);
+                    }
+                    deduped.push(entry);
+                }
+                if (deduped.length > 0) {
+                    collected.unshift(...deduped);
+                }
+                const rawNext = data?.nextBeforeSeq;
+                const candidateNext = typeof rawNext === "number" && Number.isInteger(rawNext) && rawNext > 0 ? rawNext : undefined;
+                if (candidateNext === undefined || cursor !== undefined && candidateNext >= cursor) {
+                    nextBeforeSeq = undefined;
+                    break;
+                }
+                nextBeforeSeq = candidateNext;
+                cursor = candidateNext;
+                if (collected.length >= maxEntries || pageIndex === boundedPages - 1) {
+                    truncated = true;
+                    break;
+                }
+            }
+            const finalEntries = collected.length > maxEntries ? collected.slice(-maxEntries) : collected;
+            return {
+                target,
+                entries: finalEntries,
+                pages,
+                truncated,
+                ...nextBeforeSeq !== undefined ? {
+                    nextBeforeSeq
+                } : {}
+            };
+        }
+        function normalizeServerSearchMatch(raw) {
+            if (!raw || typeof raw !== "object") return null;
+            const agentId = pick(raw, "agentId", "agent_id") || "";
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = raw.role === "user" ? "user" : typeof raw.role === "string" && raw.role ? raw.role : "assistant";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        function normalizeBoxSearchMatch(raw, fallbackAgentId) {
+            if (!raw || typeof raw !== "object") return null;
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const agentId = pick(raw, "agentId", "agent_id") || fallbackAgentId || "";
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = typeof raw.role === "string" && raw.role ? raw.role : typeof raw.kind === "string" && raw.kind ? raw.kind : "message";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.content === "string" ? raw.content : raw.message && typeof raw.message === "object" && typeof raw.message.content === "string" ? raw.message.content : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        async function searchTranscripts(session, query, options = {}) {
+            const q = String(query ?? "").trim();
+            if (!q) throw new GatewayError("Search query cannot be empty.");
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(options.limit) || 20), 1), 200);
+            const seq = parseOptionalNonNegativeInt(options.beforeSeq, "beforeSeq");
+            const continuation = typeof options.continuation === "string" && options.continuation.trim() ? options.continuation.trim() : undefined;
+            const { signal, appSessionOptions } = options;
+            assertGatewayActive(signal);
+            const searchViaServer = async (creds, agentId)=>{
+                const payload = {
+                    target: 1,
+                    query: q,
+                    limit: boundedLimit,
+                    ...agentId ? {
+                        agentId
+                    } : {},
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...continuation ? {
+                        continuation
+                    } : {}
+                };
+                const data = await backendCall(creds, "SearchGrokBotTranscripts", payload, {
+                    signal
+                });
+                const rawMatches = Array.isArray(data?.messageMatches) ? data.messageMatches : Array.isArray(data?.message_matches) ? data.message_matches : [];
+                const matches = rawMatches.map(normalizeServerSearchMatch).filter(Boolean);
+                const nextCont = pick(data, "continuation");
+                const complete = Boolean(data?.complete);
+                const coverage = nextCont ? "resumable" : complete ? "complete" : "recent";
+                return {
+                    route: "server",
+                    query: q,
+                    matches,
+                    coverage,
+                    complete,
+                    ...nextCont ? {
+                        continuation: String(nextCont)
+                    } : {}
+                };
+            };
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            if (options.target === undefined || options.target === null || String(options.target).trim() === "") {
+                if (!creds) {
+                    throw new GatewayError("Global cloud search requires active Grok Bot account credentials or CURSOR_ACCESS_TOKEN (or pass a target bot/group to search via the box gateway).", {
+                        method: "SearchGrokBotTranscripts",
+                        reason: "auth-failed",
+                        hint: "Sign in to Grok Bot desktop, set CURSOR_ACCESS_TOKEN, or pass a <target> bot/group name."
+                    });
+                }
+                return searchViaServer(creds, undefined);
+            }
+            const target = await resolveRef(session, options.target, {
+                signal,
+                appSessionOptions,
+                fallbackToBackend: true
+            });
+            if ((target.harness === "temporal" || continuation !== undefined) && creds) {
+                const out = await searchViaServer(creds, target.id);
+                return {
+                    ...out,
+                    target
+                };
+            }
+            try {
+                const data = await gatewayCall(session, "searchConversation", {
+                    agentId: target.id,
+                    query: q,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    limit: boundedLimit
+                }, {
+                    signal
+                });
+                const rawList = Array.isArray(data) ? data : Array.isArray(data?.matches) ? data.matches : Array.isArray(data?.entries) ? data.entries : Array.isArray(data?.results) ? data.results : [];
+                const matches = rawList.map((m)=>normalizeBoxSearchMatch(m, target.id)).filter(Boolean);
+                const nextBeforeSeq = typeof data?.nextBeforeSeq === "number" && Number.isInteger(data.nextBeforeSeq) && data.nextBeforeSeq > 0 ? data.nextBeforeSeq : undefined;
+                return {
+                    route: "box",
+                    target,
+                    query: q,
+                    matches,
+                    coverage: nextBeforeSeq !== undefined ? "resumable" : "complete",
+                    complete: nextBeforeSeq === undefined,
+                    ...nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq
+                    } : {}
+                };
+            } catch (boxErr) {
+                if (creds && boxErr instanceof GatewayError && (isServerBotBoxRejection(boxErr) || BACKEND_FALLBACK_REASONS.has(boxErr.reason))) {
+                    const out = await searchViaServer(creds, target.id);
+                    return {
+                        ...out,
+                        target
+                    };
+                }
+                throw boxErr;
+            }
         }
         async function getThread(session, ref, rootId, options = {}) {
             const rec = await resolveRef(session, ref, {
@@ -28096,35 +28370,125 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
     },
     "./src/core/relay/engine.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
         var node_crypto__rspack_import_0 = __webpack_require__("node:crypto");
-        var node_os__rspack_import_1 = __webpack_require__("node:os");
-        var node_path__rspack_import_2 = __webpack_require__("node:path");
-        var _state_js__rspack_import_3 = __webpack_require__("./src/core/relay/state.js");
-        var _codex_js__rspack_import_4 = __webpack_require__("./src/core/relay/codex.js");
-        var _records_js__rspack_import_5 = __webpack_require__("./src/core/relay/records.js");
-        var _intake_js__rspack_import_6 = __webpack_require__("./src/core/relay/intake.js");
-        var _sender_prefix_js__rspack_import_7 = __webpack_require__("./src/core/sender-prefix.js");
-        var _completion_js__rspack_import_8 = __webpack_require__("./src/core/relay/completion.js");
-        var _detail_js__rspack_import_10 = __webpack_require__("./src/core/relay/detail.js");
-        var _gateway_js__rspack_import_9 = __webpack_require__("./src/core/gateway.js");
-        function createGateway() {
+        var node_fs__rspack_import_1 = __webpack_require__("node:fs");
+        var node_os__rspack_import_2 = __webpack_require__("node:os");
+        var node_path__rspack_import_3 = __webpack_require__("node:path");
+        var _state_js__rspack_import_4 = __webpack_require__("./src/core/relay/state.js");
+        var _codex_js__rspack_import_5 = __webpack_require__("./src/core/relay/codex.js");
+        var _records_js__rspack_import_6 = __webpack_require__("./src/core/relay/records.js");
+        var _intake_js__rspack_import_7 = __webpack_require__("./src/core/relay/intake.js");
+        var _sender_prefix_js__rspack_import_8 = __webpack_require__("./src/core/sender-prefix.js");
+        var _completion_js__rspack_import_9 = __webpack_require__("./src/core/relay/completion.js");
+        var _detail_js__rspack_import_12 = __webpack_require__("./src/core/relay/detail.js");
+        var _app_session_js__rspack_import_10 = __webpack_require__("./src/core/app-session.js");
+        var _gateway_js__rspack_import_11 = __webpack_require__("./src/core/gateway.js");
+        function readDescriptorMtimeMs() {
+            try {
+                return (0, node_fs__rspack_import_1.statSync)((0, _app_session_js__rspack_import_10.dQ)()).mtimeMs;
+            } catch  {
+                return null;
+            }
+        }
+        function readAuthFingerprint(descriptorMtimeMs, env = process.env) {
+            return JSON.stringify([
+                descriptorMtimeMs(),
+                env.GROK_BOT_GATEWAY_URL ?? "",
+                env.GROK_BOT_GATEWAY_TOKEN ?? "",
+                env.GROK_BOT_GATEWAY_HEADERS ?? "",
+                env.CURSOR_ACCESS_TOKEN ?? "",
+                env.CURSOR_API_BASE_URL ?? ""
+            ]);
+        }
+        function createRelayGateway({ connect: connect1 = _gateway_js__rspack_import_11.Vq, descriptorMtimeMs = readDescriptorMtimeMs, env = process.env, resolve = _gateway_js__rspack_import_11.qE, tail = _gateway_js__rspack_import_11.bA, send = _gateway_js__rspack_import_11.LV } = {}) {
+            const createSlot = ()=>({
+                    session: null,
+                    fingerprint: null,
+                    pending: null,
+                    pendingFingerprint: null
+                });
+            const readSlot = createSlot();
+            const sendSlot = createSlot();
+            const invalidateSlot = (slot, session)=>{
+                if (!session || slot.session === session) {
+                    slot.session = null;
+                    slot.fingerprint = null;
+                }
+            };
+            async function getSession(slot, { signal } = {}) {
+                const fingerprint = readAuthFingerprint(descriptorMtimeMs, env);
+                if (slot.session && fingerprint === slot.fingerprint) {
+                    return slot.session;
+                }
+                if (slot.session && fingerprint !== slot.fingerprint) {
+                    invalidateSlot(slot, slot.session);
+                }
+                if (signal) {
+                    const session = await connect1({
+                        signal
+                    });
+                    if (readAuthFingerprint(descriptorMtimeMs, env) === fingerprint) {
+                        slot.session = session;
+                        slot.fingerprint = fingerprint;
+                    }
+                    return session;
+                }
+                if (!slot.pending || slot.pendingFingerprint !== fingerprint) {
+                    slot.pendingFingerprint = fingerprint;
+                    const promise = Promise.resolve().then(()=>connect1({})).then((session)=>{
+                        if (readAuthFingerprint(descriptorMtimeMs, env) === fingerprint) {
+                            slot.session = session;
+                            slot.fingerprint = fingerprint;
+                        }
+                        return session;
+                    }).finally(()=>{
+                        if (slot.pending === promise) {
+                            slot.pending = null;
+                            slot.pendingFingerprint = null;
+                        }
+                    });
+                    slot.pending = promise;
+                }
+                return slot.pending;
+            }
+            async function runWithSession(slot, fn, { signal } = {}) {
+                const session = await getSession(slot, {
+                    signal
+                });
+                try {
+                    return await fn(session);
+                } catch (error) {
+                    if (error && (error.status === 401 || error.status === 403)) {
+                        invalidateSlot(readSlot, session);
+                        invalidateSlot(sendSlot, session);
+                    }
+                    throw error;
+                }
+            }
             return {
-                resolve: async (ref)=>(0, _gateway_js__rspack_import_9.qE)(await (0, _gateway_js__rspack_import_9.Vq)(), ref),
-                tail: async (id)=>(0, _gateway_js__rspack_import_9.bA)(await (0, _gateway_js__rspack_import_9.Vq)(), id, 200),
-                send: async (id, text, extra)=>(0, _gateway_js__rspack_import_9.LV)(await (0, _gateway_js__rspack_import_9.Vq)({
+                resolve: (ref)=>runWithSession(readSlot, (session)=>resolve(session, ref)),
+                tail: (id)=>runWithSession(readSlot, (session)=>tail(session, id, 200)),
+                send: (id, text, extra = {})=>runWithSession(sendSlot, (session)=>send(session, id, text, extra), {
                         signal: extra.signal
-                    }), id, text, extra)
+                    }),
+                invalidate: ()=>{
+                    invalidateSlot(readSlot, null);
+                    invalidateSlot(sendSlot, null);
+                }
             };
         }
+        function createGateway() {
+            return createRelayGateway();
+        }
         async function openRelayEngine({ stateDir, profile, env = process.env, gateway = createGateway(), clock = Date.now, openSession, openConversation, limits } = {}) {
-            _state_js__rspack_import_3.pT.parse(profile);
-            const state = await (0, _state_js__rspack_import_3.$o)({
-                dir: stateDir ?? env.GROK_BOT_RELAY_DIR ?? (0, node_path__rspack_import_2.join)((0, node_os__rspack_import_1.homedir)(), ".grok-bot-cli", "relay", (0, _records_js__rspack_import_5.tW)(profile).slice(0, 24)),
+            _state_js__rspack_import_4.pT.parse(profile);
+            const state = await (0, _state_js__rspack_import_4.$o)({
+                dir: stateDir ?? env.GROK_BOT_RELAY_DIR ?? (0, node_path__rspack_import_3.join)((0, node_os__rspack_import_2.homedir)(), ".grok-bot-cli", "relay", (0, _records_js__rspack_import_6.tW)(profile).slice(0, 24)),
                 profile,
                 limits
             });
             const controller = new AbortController();
             let closed = false, queue = Promise.resolve(), lastError = null, reconcileOffset = 0;
-            const codex = (0, _codex_js__rspack_import_4.Z)({
+            const codex = (0, _codex_js__rspack_import_5.Z)({
                 env,
                 read: state.read,
                 signal: controller.signal,
@@ -28146,7 +28510,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             const runnable = (r)=>!closed && (!r.bindingId || !stoppedBindings.has(r.bindingId) && state.read().bindings[r.bindingId]?.state === "running");
             const change = async (section, value)=>state.commit([
-                    (0, _records_js__rspack_import_5.op)(section, value)
+                    (0, _records_js__rspack_import_6.op)(section, value)
                 ]);
             const update = async (id, patch)=>{
                 const next = {
@@ -28156,18 +28520,18 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 for (const key of Object.keys(next))if (next[key] === undefined) delete next[key];
                 return change("records", next);
             };
-            const { envelope, newRecord } = (0, _records_js__rspack_import_5.w4)({
+            const { envelope, newRecord } = (0, _records_js__rspack_import_6.w4)({
                 env,
                 clock
             });
-            const { baseline, poll } = (0, _intake_js__rspack_import_6.v)({
+            const { baseline, poll } = (0, _intake_js__rspack_import_7.v)({
                 state,
                 gateway,
                 clock,
                 newRecord,
                 stoppedBindings
             });
-            const completions = (0, _completion_js__rspack_import_8.P)({
+            const completions = (0, _completion_js__rspack_import_9.P)({
                 env,
                 state,
                 codex,
@@ -28193,7 +28557,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     if (!b || b.state !== "running") throw new Error("Unknown or stopped binding");
                     if (input.grokTarget !== undefined) {
                         const target = await gateway.resolve(input.grokTarget);
-                        if (_state_js__rspack_import_3.pT.parse(target.id) !== b.targetId) throw new Error("Explicit Grok target does not match binding");
+                        if (_state_js__rspack_import_4.pT.parse(target.id) !== b.targetId) throw new Error("Explicit Grok target does not match binding");
                     }
                     await codex.verify(b);
                     return {
@@ -28201,7 +28565,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         busyPolicy: input.busyPolicy ?? b.busyPolicy
                     };
                 }
-                const threadId = _state_js__rspack_import_3.pT.parse(input.codexThreadId), target = await gateway.resolve(input.grokTarget), targetId = _state_js__rspack_import_3.pT.parse(target.id);
+                const threadId = _state_js__rspack_import_4.pT.parse(input.codexThreadId), target = await gateway.resolve(input.grokTarget), targetId = _state_js__rspack_import_4.pT.parse(target.id);
                 const verified = await codex.verify({
                     threadId,
                     expectedCwd: input.expectedCwd
@@ -28258,7 +28622,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     }
                 } catch (error) {
                     result = {
-                        detail: (0, _detail_js__rspack_import_10.m)(error),
+                        detail: (0, _detail_js__rspack_import_12.m)(error),
                         delivery: error.delivery === "rejected" ? "rejected" : "unknown",
                         reason: error.delivery === "rejected" ? error.reason === "cancelled" ? "cancelled" : "submission-rejected" : "transport-uncertain"
                     };
@@ -28273,12 +28637,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     messageId: typeof result?.messageId === "string" ? result.messageId : null,
                     turnId: typeof result?.turnId === "string" ? result.turnId : null,
                     reason: delivery === "unknown" ? "delivery-unknown" : delivery === "rejected" ? (result.reason ?? "rejected").slice(0, 1024) : null,
-                    detail: delivery === "accepted" ? undefined : (0, _detail_js__rspack_import_10.m)(result.detail ?? result.error ?? result.message)
+                    detail: delivery === "accepted" ? undefined : (0, _detail_js__rspack_import_12.m)(result.detail ?? result.error ?? result.message)
                 });
                 return state.read().records[id];
             }
             async function startBinding(input) {
-                const id = "binding:" + (0, _records_js__rspack_import_5.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_5.tW)({
+                const id = "binding:" + (0, _records_js__rspack_import_6.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_6.tW)({
                     ...input,
                     requestId: undefined
                 });
@@ -28304,7 +28668,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 return binding;
             }
             async function send(kind, input) {
-                const id = "exchange:" + (0, _records_js__rspack_import_5.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_5.tW)({
+                const id = "exchange:" + (0, _records_js__rspack_import_6.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_6.tW)({
                     kind,
                     ...input,
                     requestId: undefined
@@ -28312,12 +28676,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 const old = state.read().records[id];
                 if (old) {
                     if (old.fingerprint !== fingerprint) throw new Error("Idempotency conflict");
-                    return (0, _records_js__rspack_import_5.R9)(old);
+                    return (0, _records_js__rspack_import_6.R9)(old);
                 }
-                const raw = (0, _records_js__rspack_import_5.Lo)(input.message);
+                const raw = (0, _records_js__rspack_import_6.Lo)(input.message);
                 envelope(input);
                 const r = await route(input);
-                const text = kind === "grok-request" ? (0, _records_js__rspack_import_5.Lo)((0, _sender_prefix_js__rspack_import_7.Xt)(raw, {
+                const text = kind === "grok-request" ? (0, _records_js__rspack_import_6.Lo)((0, _sender_prefix_js__rspack_import_8.Xt)(raw, {
                     threadId: r.threadId,
                     cwd: r.expectedCwd,
                     env
@@ -28330,10 +28694,10 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     returnToGrok: kind === "codex"
                 });
                 await change("records", record);
-                return (0, _records_js__rspack_import_5.R9)(await submit(id));
+                return (0, _records_js__rspack_import_6.R9)(await submit(id));
             }
             async function reconcile() {
-                const candidates = (0, _records_js__rspack_import_5.V0)(state.read()).filter((r)=>r.kind === "codex" && [
+                const candidates = (0, _records_js__rspack_import_6.V0)(state.read()).filter((r)=>r.kind === "codex" && [
                         "sending",
                         "unknown"
                     ].includes(r.submission) && runnable(r));
@@ -28369,12 +28733,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     await reconcile();
                     await completions();
                     for (const target of Object.values(state.read().targets)){
-                        const needed = Object.values(state.read().bindings).some((b)=>b.targetId === target.id && b.state === "running") || (0, _records_js__rspack_import_5.V0)(state.read()).some((r)=>r.targetId === target.id && runnable(r) && r.kind !== "codex");
+                        const needed = Object.values(state.read().bindings).some((b)=>b.targetId === target.id && b.state === "running") || (0, _records_js__rspack_import_6.V0)(state.read()).some((r)=>r.targetId === target.id && runnable(r) && r.kind !== "codex");
                         if (needed) await poll(target.id);
                     }
-                    for (const r of (0, _records_js__rspack_import_5.V0)(state.read()).filter((r)=>r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
+                    for (const r of (0, _records_js__rspack_import_6.V0)(state.read()).filter((r)=>r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
                     await completions();
-                    for (const r of (0, _records_js__rspack_import_5.V0)(state.read()).filter((r)=>r.kind === "grok-return" && r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
+                    for (const r of (0, _records_js__rspack_import_6.V0)(state.read()).filter((r)=>r.kind === "grok-return" && r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
                 } catch (error) {
                     lastError = /capacity|budget/i.test(error.message) ? "capacity" : "relay-error";
                     throw error;
@@ -28385,7 +28749,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Status limit must be 1..100");
                 const s = state.read();
                 if (bindingId && !s.bindings[bindingId]) throw new Error("Unknown binding");
-                const selected = (0, _records_js__rspack_import_5.V0)(s).filter((r)=>!bindingId || r.bindingId === bindingId);
+                const selected = (0, _records_js__rspack_import_6.V0)(s).filter((r)=>!bindingId || r.bindingId === bindingId);
                 return {
                     profile,
                     generation: codex.generation,
@@ -28395,7 +28759,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     bindings: Object.values(s.bindings).filter((b)=>!bindingId || b.id === bindingId),
                     targets: Object.values(s.targets).filter((t)=>!bindingId || s.bindings[bindingId].targetId === t.id),
                     receipts: selected.slice(-limit).map((r)=>({
-                            ...(0, _records_js__rspack_import_5.R9)(r),
+                            ...(0, _records_js__rspack_import_6.R9)(r),
                             returnDelivery: r.returnId ? s.records[r.returnId]?.submission : null
                         })),
                     receiptCount: selected.length,
@@ -28419,7 +28783,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         ...b,
                         state: "stopped"
                     });
-                    if (!Object.values(state.read().bindings).some((b)=>b.state === "running") && !(0, _records_js__rspack_import_5.V0)(state.read()).some((r)=>!r.bindingId)) await codex.close();
+                    if (!Object.values(state.read().bindings).some((b)=>b.state === "running") && !(0, _records_js__rspack_import_6.V0)(state.read()).some((r)=>!r.bindingId)) await codex.close();
                     return state.read().bindings[bindingId];
                 },
                 respond: (input)=>codex.interactions.respond(input),

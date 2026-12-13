@@ -8612,6 +8612,189 @@ var __webpack_modules__ = {
             resultSchema: resultSchema
         });
     },
+    "./src/cli/export.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.js");
+        var node_fs__rspack_import_1 = __webpack_require__("node:fs");
+        var _agent_bundle_runtime__rspack_import_7 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var zod__rspack_import_5 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _core_codex_contract_js__rspack_import_2 = __webpack_require__("./src/core/codex/contract.js");
+        var _core_format_js__rspack_import_6 = __webpack_require__("./src/core/format.js");
+        var _gbot_js__rspack_import_3 = __webpack_require__("./src/gbot.ts");
+        var _shared_js__rspack_import_4 = __webpack_require__("./src/cli/_shared.ts");
+        const config = {
+            description: 'Export paginated conversation history for a Grok Bot bot or group as markdown, json, or jsonl.',
+            exitCode: 'result',
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    beforeSeq: {
+                        description: 'Start exporting entries strictly before this sequence cursor',
+                        type: 'number'
+                    },
+                    dir: {
+                        description: 'Agents directory for --files mode',
+                        type: 'string'
+                    },
+                    files: {
+                        description: 'Force the on-disk agents store',
+                        type: 'boolean'
+                    },
+                    format: {
+                        default: 'markdown',
+                        description: 'Export format: markdown (or md), json, or jsonl',
+                        enum: [
+                            'markdown',
+                            'md',
+                            'json',
+                            'jsonl'
+                        ],
+                        type: 'string'
+                    },
+                    gateway: {
+                        description: 'Force the live gateway',
+                        type: 'boolean'
+                    },
+                    limit: {
+                        default: 500,
+                        description: 'Maximum total entries to export (1-5000)',
+                        type: 'number'
+                    },
+                    maxPages: {
+                        default: 25,
+                        description: 'Maximum pagination pages to fetch (1-100)',
+                        type: 'number'
+                    },
+                    out: {
+                        description: 'Optional file path to write the exported content',
+                        type: 'string'
+                    },
+                    since: {
+                        description: 'Lower timestamp bound (ISO-8601 or epoch ms)',
+                        type: 'string'
+                    },
+                    target: {
+                        description: 'Bot or group name or id',
+                        type: 'string'
+                    },
+                    until: {
+                        description: 'Upper timestamp bound (ISO-8601 or epoch ms)',
+                        type: 'string'
+                    }
+                },
+                required: [
+                    'target'
+                ],
+                type: 'object'
+            },
+            positionals: [
+                'target'
+            ]
+        };
+        const inputSchema = _shared_js__rspack_import_4.lK.extend({
+            beforeSeq: zod__rspack_import_5.aig().int().min(0).optional(),
+            format: zod__rspack_import_5.k5n([
+                'markdown',
+                'md',
+                'json',
+                'jsonl'
+            ]).default('markdown'),
+            limit: zod__rspack_import_5.aig().int().min(1).max(5000).default(500),
+            maxPages: zod__rspack_import_5.aig().int().min(1).max(100).default(25),
+            out: zod__rspack_import_5.YjP().trim().min(1).optional(),
+            since: zod__rspack_import_5.YjP().trim().min(1).max(64).optional(),
+            target: zod__rspack_import_5.YjP().min(1),
+            until: zod__rspack_import_5.YjP().trim().min(1).max(64).optional()
+        }).strict();
+        const exportSuccessSchema = zod__rspack_import_5.Ikc({
+            content: zod__rspack_import_5.YjP(),
+            entries: zod__rspack_import_5.YOg(zod__rspack_import_5.Pq9()),
+            entryCount: zod__rspack_import_5.aig().int().min(0),
+            exitCode: zod__rspack_import_5.euz(0),
+            format: zod__rspack_import_5.k5n([
+                'markdown',
+                'json',
+                'jsonl'
+            ]),
+            nextBeforeSeq: zod__rspack_import_5.aig().int().min(0).optional(),
+            outputPath: zod__rspack_import_5.YjP().optional(),
+            pages: zod__rspack_import_5.aig().int().min(0),
+            target: _gbot_js__rspack_import_3.tX,
+            truncated: zod__rspack_import_5.zMY()
+        }).strict();
+        const resultSchema = zod__rspack_import_5.KCZ([
+            exportSuccessSchema,
+            _shared_js__rspack_import_4.R9
+        ]);
+        async function exportRoute({ input, signal }) {
+            try {
+                const backend = await (0, _shared_js__rspack_import_4.FS)(input, {
+                    requiresGateway: true
+                });
+                const exported = await backend.exportTranscript(input.target, {
+                    beforeSeq: input.beforeSeq,
+                    limit: input.limit,
+                    maxPages: input.maxPages,
+                    signal,
+                    sinceMs: input.since,
+                    untilMs: input.until
+                });
+                const format1 = input.format === 'md' ? 'markdown' : input.format;
+                const target = (0, _gbot_js__rspack_import_3.rW)(exported.target);
+                const content = format1 === 'markdown' ? (0, _core_format_js__rspack_import_6.Zq)(exported) : format1 === 'jsonl' ? exported.entries.map((entry)=>JSON.stringify(entry)).join('\n') : JSON.stringify({
+                    target,
+                    entryCount: exported.entries.length,
+                    pages: exported.pages,
+                    truncated: exported.truncated,
+                    ...exported.nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq: exported.nextBeforeSeq
+                    } : {},
+                    entries: exported.entries
+                }, null, 2);
+                if (input.out) {
+                    (0, node_fs__rspack_import_1.writeFileSync)(input.out, `${content}\n`, 'utf8');
+                }
+                const value = {
+                    content,
+                    entries: exported.entries,
+                    entryCount: exported.entries.length,
+                    exitCode: 0,
+                    format: format1,
+                    ...exported.nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq: exported.nextBeforeSeq
+                    } : {},
+                    ...input.out ? {
+                        outputPath: input.out
+                    } : {},
+                    pages: exported.pages,
+                    target,
+                    truncated: Boolean(exported.truncated)
+                };
+                const text = input.out ? `Exported ${value.entryCount} entries (${value.format}, ${value.pages} page${value.pages === 1 ? '' : 's'}) to ${input.out}${value.nextBeforeSeq !== undefined ? ` (nextBeforeSeq: ${value.nextBeforeSeq})` : ''}.` : content;
+                return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_7.g.Result, {
+                    value: value,
+                    children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_7.g.Text, {
+                        children: text
+                    })
+                });
+            } catch (error) {
+                const failed = (0, _core_codex_contract_js__rspack_import_2.DG)(error);
+                return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_7.g.Result, {
+                    value: failed,
+                    children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_7.g.Text, {
+                        children: failed.error
+                    })
+                });
+            }
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            "default": ()=>exportRoute
+        }, {
+            config: config,
+            inputSchema: inputSchema,
+            resultSchema: resultSchema
+        });
+    },
     "./src/cli/fresh.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         __webpack_require__.r(__webpack_exports__);
         var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.js");
@@ -9477,6 +9660,178 @@ var __webpack_modules__ = {
             resultSchema: resultSchema
         });
     },
+    "./src/cli/search.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.js");
+        var _agent_bundle_runtime__rspack_import_5 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var zod__rspack_import_4 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _core_codex_contract_js__rspack_import_1 = __webpack_require__("./src/core/codex/contract.js");
+        var _gbot_js__rspack_import_2 = __webpack_require__("./src/gbot.ts");
+        var _shared_js__rspack_import_3 = __webpack_require__("./src/cli/_shared.ts");
+        const config = {
+            description: "Search cloud conversation transcripts via box searchConversation or backend SearchGrokBotTranscripts.",
+            exitCode: 'result',
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    beforeSeq: {
+                        description: 'Search entries strictly before this sequence number',
+                        type: 'number'
+                    },
+                    continuation: {
+                        description: 'Continuation token returned by a previous backend cloud search',
+                        type: 'string'
+                    },
+                    dir: {
+                        description: 'Agents directory for --files mode',
+                        type: 'string'
+                    },
+                    files: {
+                        description: 'Force the on-disk agents store',
+                        type: 'boolean'
+                    },
+                    gateway: {
+                        description: 'Force the live gateway',
+                        type: 'boolean'
+                    },
+                    limit: {
+                        default: 20,
+                        description: 'Maximum matches to return (1-200)',
+                        type: 'number'
+                    },
+                    query: {
+                        description: 'Search query text',
+                        type: 'string'
+                    },
+                    target: {
+                        description: 'Optional bot or group name or id (omit for global backend search)',
+                        type: 'string'
+                    }
+                },
+                required: [
+                    'query'
+                ],
+                type: 'object'
+            },
+            positionals: [
+                'query',
+                'target'
+            ]
+        };
+        const inputSchema = _shared_js__rspack_import_3.lK.extend({
+            beforeSeq: zod__rspack_import_4.aig().int().min(0).optional(),
+            continuation: zod__rspack_import_4.YjP().trim().min(1).max(2048).optional(),
+            limit: zod__rspack_import_4.aig().int().min(1).max(200).default(20),
+            query: zod__rspack_import_4.YjP().trim().min(1).max(512),
+            target: zod__rspack_import_4.YjP().trim().min(1).optional()
+        }).strict();
+        const searchMatchSchema = zod__rspack_import_4.Ikc({
+            agentId: zod__rspack_import_4.YjP().optional(),
+            entryId: zod__rspack_import_4.YjP(),
+            role: zod__rspack_import_4.YjP(),
+            seq: zod__rspack_import_4.aig().int().optional(),
+            snippet: zod__rspack_import_4.YjP(),
+            timestampMs: zod__rspack_import_4.aig().optional()
+        }).strict();
+        const searchSuccessSchema = zod__rspack_import_4.Ikc({
+            complete: zod__rspack_import_4.zMY(),
+            continuation: zod__rspack_import_4.YjP().optional(),
+            count: zod__rspack_import_4.aig().int().min(0),
+            coverage: zod__rspack_import_4.k5n([
+                'complete',
+                'recent',
+                'resumable'
+            ]),
+            exitCode: zod__rspack_import_4.euz(0),
+            matches: zod__rspack_import_4.YOg(searchMatchSchema),
+            nextBeforeSeq: zod__rspack_import_4.aig().int().min(0).optional(),
+            query: zod__rspack_import_4.YjP(),
+            route: zod__rspack_import_4.k5n([
+                'box',
+                'server'
+            ]),
+            target: _gbot_js__rspack_import_2.tX.optional()
+        }).strict();
+        const resultSchema = zod__rspack_import_4.KCZ([
+            searchSuccessSchema,
+            _shared_js__rspack_import_3.R9
+        ]);
+        function stripControls(text) {
+            return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, '').replace(/\u001b./g, '').replace(/[\u0000-\u001F\u007F-\u009F]/g, ' ');
+        }
+        async function searchRoute({ input, signal }) {
+            try {
+                const backend = await (0, _shared_js__rspack_import_3.FS)(input, {
+                    requiresGateway: true
+                });
+                const out = await backend.search(input.query, {
+                    beforeSeq: input.beforeSeq,
+                    continuation: input.continuation,
+                    limit: input.limit,
+                    signal,
+                    target: input.target
+                });
+                const continuation = 'continuation' in out && typeof out.continuation === 'string' && out.continuation ? out.continuation : undefined;
+                const nextBeforeSeq = 'nextBeforeSeq' in out && typeof out.nextBeforeSeq === 'number' ? out.nextBeforeSeq : undefined;
+                const targetRecord = 'target' in out && out.target ? out.target : undefined;
+                const value = {
+                    complete: Boolean(out.complete),
+                    ...continuation ? {
+                        continuation
+                    } : {},
+                    count: out.matches.length,
+                    coverage: out.coverage === 'resumable' || out.coverage === 'recent' ? out.coverage : 'complete',
+                    exitCode: 0,
+                    matches: out.matches,
+                    ...nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq
+                    } : {},
+                    query: out.query,
+                    route: out.route === 'server' ? 'server' : 'box',
+                    ...targetRecord ? {
+                        target: (0, _gbot_js__rspack_import_2.rW)(targetRecord)
+                    } : {}
+                };
+                const lines = [];
+                if (value.matches.length === 0) {
+                    lines.push(`No matches for "${stripControls(value.query)}" (via ${value.route}, coverage: ${value.coverage}).`);
+                } else {
+                    lines.push(`Found ${value.count} match${value.count === 1 ? '' : 'es'} for "${stripControls(value.query)}" (via ${value.route}, coverage: ${value.coverage}):`);
+                    for (const m of value.matches){
+                        const ts = typeof m.timestampMs === 'number' && Number.isFinite(m.timestampMs) ? ` ${new Date(m.timestampMs).toISOString()}` : '';
+                        const scope = m.agentId ? `${stripControls(m.agentId)}/` : '';
+                        lines.push(`- [${stripControls(m.role)} ${scope}${stripControls(m.entryId)}${ts}] ${stripControls(m.snippet)}`);
+                    }
+                }
+                if (value.continuation) {
+                    lines.push(`continuation: ${value.continuation}`);
+                } else if (value.nextBeforeSeq !== undefined) {
+                    lines.push(`nextBeforeSeq: ${value.nextBeforeSeq}`);
+                }
+                return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Result, {
+                    value: value,
+                    children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Text, {
+                        children: lines.join('\n')
+                    })
+                });
+            } catch (error) {
+                const failed = (0, _core_codex_contract_js__rspack_import_1.DG)(error);
+                return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Result, {
+                    value: failed,
+                    children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Text, {
+                        children: failed.error
+                    })
+                });
+            }
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            "default": ()=>searchRoute
+        }, {
+            config: config,
+            inputSchema: inputSchema,
+            resultSchema: resultSchema
+        });
+    },
     "./src/cli/send.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         __webpack_require__.r(__webpack_exports__);
         var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.js");
@@ -9935,13 +10290,17 @@ var __webpack_modules__ = {
         var _core_transcript_js__rspack_import_4 = __webpack_require__("./src/core/transcript.js");
         var _shared_js__rspack_import_2 = __webpack_require__("./src/cli/_shared.ts");
         const config = {
-            description: 'Read the most recent messages in a Grok Bot bot or group thread.',
+            description: 'Read recent or paginated messages in a Grok Bot bot or group thread.',
             inputJsonSchema: {
                 additionalProperties: false,
                 properties: {
                     after: {
                         description: 'Return entries after this opaque entry id',
                         type: 'string'
+                    },
+                    beforeSeq: {
+                        description: 'Read older entries strictly before this sequence cursor (from nextBeforeSeq)',
+                        type: 'number'
                     },
                     dir: {
                         description: 'Agents directory for --files mode',
@@ -9965,7 +10324,7 @@ var __webpack_modules__ = {
                     },
                     limit: {
                         default: 40,
-                        description: 'How many trailing entries to return (1-200)',
+                        description: 'How many entries to return (1-200)',
                         type: 'number'
                     },
                     noHistory: {
@@ -9976,7 +10335,15 @@ var __webpack_modules__ = {
                         description: 'Read one rooted thread by message id',
                         type: 'string'
                     },
+                    since: {
+                        description: 'Lower timestamp bound (ISO-8601 or epoch ms)',
+                        type: 'string'
+                    },
                     target: {
+                        type: 'string'
+                    },
+                    until: {
+                        description: 'Upper timestamp bound (ISO-8601 or epoch ms)',
                         type: 'string'
                     }
                 },
@@ -9991,13 +10358,16 @@ var __webpack_modules__ = {
         };
         const inputSchema = _shared_js__rspack_import_2.lK.extend({
             after: zod__rspack_import_3.YjP().min(1).max(1024).optional(),
+            beforeSeq: zod__rspack_import_3.aig().int().min(0).optional(),
             full: zod__rspack_import_3.zMY().default(false),
             historyDir: zod__rspack_import_3.YjP().min(1).optional(),
             limit: zod__rspack_import_3.aig().int().min(1).max(200).default(40),
             noHistory: zod__rspack_import_3.zMY().default(false),
             root: zod__rspack_import_3.YjP().min(1).optional(),
-            target: zod__rspack_import_3.YjP().min(1)
-        }).strict().refine((input)=>input.after === undefined || input.root === undefined, '--after cannot be combined with --root');
+            since: zod__rspack_import_3.YjP().trim().min(1).max(64).optional(),
+            target: zod__rspack_import_3.YjP().min(1),
+            until: zod__rspack_import_3.YjP().trim().min(1).max(64).optional()
+        }).strict().refine((input)=>input.after === undefined || input.root === undefined, '--after cannot be combined with --root').refine((input)=>input.root === undefined || input.beforeSeq === undefined && input.since === undefined && input.until === undefined, '--root cannot be combined with --before-seq, --since, or --until').refine((input)=>input.after === undefined || input.beforeSeq === undefined && input.since === undefined && input.until === undefined, '--after cannot be combined with --before-seq, --since, or --until');
         const resultSchema = zod__rspack_import_3.g1P(zod__rspack_import_3.YjP(), zod__rspack_import_3.Pq9());
         async function thread({ input }) {
             const backend = await (0, _shared_js__rspack_import_2.FS)(input, {
@@ -10029,7 +10399,19 @@ var __webpack_modules__ = {
                     })
                 });
             }
-            const out = await backend.transcript(input.target, input.limit);
+            const pageOptions = {
+                ...input.beforeSeq !== undefined ? {
+                    beforeSeq: input.beforeSeq
+                } : {},
+                ...input.since !== undefined ? {
+                    sinceMs: input.since
+                } : {},
+                ...input.until !== undefined ? {
+                    untilMs: input.until
+                } : {}
+            };
+            const out = await backend.transcript(input.target, input.limit, Object.keys(pageOptions).length > 0 ? pageOptions : undefined);
+            const nextBeforeSeq = typeof out.transcript?.nextBeforeSeq === 'number' && Number.isInteger(out.transcript.nextBeforeSeq) && out.transcript.nextBeforeSeq > 0 ? out.transcript.nextBeforeSeq : undefined;
             if (input.after !== undefined) {
                 const delta = (0, _core_transcript_js__rspack_import_4.N3)(out.transcript, {
                     after: input.after,
@@ -10042,7 +10424,10 @@ var __webpack_modules__ = {
                     },
                     cursor: delta.cursor,
                     entryCount: delta.entryCount,
-                    gapReset: delta.gapReset
+                    gapReset: delta.gapReset,
+                    ...nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq
+                    } : {}
                 };
                 (0, _core_history_js__rspack_import_1.QX)(selected, {
                     dir: input.historyDir,
@@ -10066,19 +10451,24 @@ var __webpack_modules__ = {
                 ...out,
                 cursor: delta.cursor,
                 entryCount: delta.entryCount,
-                gapReset: delta.gapReset
+                gapReset: delta.gapReset,
+                ...nextBeforeSeq !== undefined ? {
+                    nextBeforeSeq
+                } : {}
             };
             (0, _core_history_js__rspack_import_1.QX)(out, {
                 dir: input.historyDir,
                 disabled: input.noHistory,
                 event: 'thread'
             });
+            const baseText = (0, _core_format_js__rspack_import_6.oZ)(out, {
+                full: input.full
+            });
+            const text = nextBeforeSeq !== undefined ? `${baseText}\n\nnextBeforeSeq: ${nextBeforeSeq} (use --before-seq ${nextBeforeSeq} for older entries)` : baseText;
             return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Result, {
                 value: value,
                 children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_5.g.Text, {
-                    children: (0, _core_format_js__rspack_import_6.oZ)(out, {
-                        full: input.full
-                    })
+                    children: text
                 })
             });
         }
@@ -42154,9 +42544,9 @@ var __webpack_modules__ = {
             try {
                 var agent_bundle_launch_env_layer__rspack_import_0 = __webpack_require__("./.agent-bundle-virtual/bin-gbot-0.mjs");
                 var agent_bundle_cli_entry__rspack_import_1 = __webpack_require__("./node_modules/agent-bundle/dist/cli-entry.js");
-                var _agent_bundle_runtime__rspack_import_51 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/49.js");
-                var _agent_bundle_runtime__rspack_import_52 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
-                var _agent_bundle_runtime__rspack_import_53 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/index.js");
+                var _agent_bundle_runtime__rspack_import_53 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/49.js");
+                var _agent_bundle_runtime__rspack_import_54 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
+                var _agent_bundle_runtime__rspack_import_55 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/index.js");
                 var node_url__rspack_import_2 = __webpack_require__("node:url");
                 var node_worker_threads__rspack_import_3 = __webpack_require__("node:worker_threads");
                 var _src_cli_approvals_list_tsx__rspack_import_4 = __webpack_require__("./src/cli/approvals/list.tsx");
@@ -42187,25 +42577,27 @@ var __webpack_modules__ = {
                 var _src_cli_codex_wait_tsx__rspack_import_29 = __webpack_require__("./src/cli/codex/wait.tsx");
                 var _src_cli_codex_watch_tsx__rspack_import_30 = __webpack_require__("./src/cli/codex/watch.tsx");
                 var _src_cli_doctor_tsx__rspack_import_31 = __webpack_require__("./src/cli/doctor.tsx");
-                var _src_cli_fresh_tsx__rspack_import_32 = __webpack_require__("./src/cli/fresh.tsx");
-                var _src_cli_groups_add_tsx__rspack_import_33 = __webpack_require__("./src/cli/groups/add.tsx");
-                var _src_cli_groups_create_tsx__rspack_import_34 = __webpack_require__("./src/cli/groups/create.tsx");
-                var _src_cli_groups_delete_tsx__rspack_import_35 = __webpack_require__("./src/cli/groups/delete.tsx");
-                var _src_cli_groups_get_tsx__rspack_import_36 = __webpack_require__("./src/cli/groups/get.tsx");
-                var _src_cli_groups_list_tsx__rspack_import_37 = __webpack_require__("./src/cli/groups/list.tsx");
-                var _src_cli_groups_members_tsx__rspack_import_38 = __webpack_require__("./src/cli/groups/members.tsx");
-                var _src_cli_groups_remove_tsx__rspack_import_39 = __webpack_require__("./src/cli/groups/remove.tsx");
-                var _src_cli_groups_set_tsx__rspack_import_40 = __webpack_require__("./src/cli/groups/set.tsx");
-                var _src_cli_groups_update_tsx__rspack_import_41 = __webpack_require__("./src/cli/groups/update.tsx");
-                var _src_cli_history_tsx__rspack_import_42 = __webpack_require__("./src/cli/history.tsx");
-                var _src_cli_interrupt_tsx__rspack_import_43 = __webpack_require__("./src/cli/interrupt.tsx");
-                var _src_cli_rollback_tsx__rspack_import_44 = __webpack_require__("./src/cli/rollback.tsx");
-                var _src_cli_send_tsx__rspack_import_45 = __webpack_require__("./src/cli/send.tsx");
-                var _src_cli_skills_add_tsx__rspack_import_46 = __webpack_require__("./src/cli/skills/add.tsx");
-                var _src_cli_skills_list_tsx__rspack_import_47 = __webpack_require__("./src/cli/skills/list.tsx");
-                var _src_cli_skills_remove_tsx__rspack_import_48 = __webpack_require__("./src/cli/skills/remove.tsx");
-                var _src_cli_thread_tsx__rspack_import_49 = __webpack_require__("./src/cli/thread.tsx");
-                var _src_cli_wait_tsx__rspack_import_50 = __webpack_require__("./src/cli/wait.tsx");
+                var _src_cli_export_tsx__rspack_import_32 = __webpack_require__("./src/cli/export.tsx");
+                var _src_cli_fresh_tsx__rspack_import_33 = __webpack_require__("./src/cli/fresh.tsx");
+                var _src_cli_groups_add_tsx__rspack_import_34 = __webpack_require__("./src/cli/groups/add.tsx");
+                var _src_cli_groups_create_tsx__rspack_import_35 = __webpack_require__("./src/cli/groups/create.tsx");
+                var _src_cli_groups_delete_tsx__rspack_import_36 = __webpack_require__("./src/cli/groups/delete.tsx");
+                var _src_cli_groups_get_tsx__rspack_import_37 = __webpack_require__("./src/cli/groups/get.tsx");
+                var _src_cli_groups_list_tsx__rspack_import_38 = __webpack_require__("./src/cli/groups/list.tsx");
+                var _src_cli_groups_members_tsx__rspack_import_39 = __webpack_require__("./src/cli/groups/members.tsx");
+                var _src_cli_groups_remove_tsx__rspack_import_40 = __webpack_require__("./src/cli/groups/remove.tsx");
+                var _src_cli_groups_set_tsx__rspack_import_41 = __webpack_require__("./src/cli/groups/set.tsx");
+                var _src_cli_groups_update_tsx__rspack_import_42 = __webpack_require__("./src/cli/groups/update.tsx");
+                var _src_cli_history_tsx__rspack_import_43 = __webpack_require__("./src/cli/history.tsx");
+                var _src_cli_interrupt_tsx__rspack_import_44 = __webpack_require__("./src/cli/interrupt.tsx");
+                var _src_cli_rollback_tsx__rspack_import_45 = __webpack_require__("./src/cli/rollback.tsx");
+                var _src_cli_search_tsx__rspack_import_46 = __webpack_require__("./src/cli/search.tsx");
+                var _src_cli_send_tsx__rspack_import_47 = __webpack_require__("./src/cli/send.tsx");
+                var _src_cli_skills_add_tsx__rspack_import_48 = __webpack_require__("./src/cli/skills/add.tsx");
+                var _src_cli_skills_list_tsx__rspack_import_49 = __webpack_require__("./src/cli/skills/list.tsx");
+                var _src_cli_skills_remove_tsx__rspack_import_50 = __webpack_require__("./src/cli/skills/remove.tsx");
+                var _src_cli_thread_tsx__rspack_import_51 = __webpack_require__("./src/cli/thread.tsx");
+                var _src_cli_wait_tsx__rspack_import_52 = __webpack_require__("./src/cli/wait.tsx");
                 const route0 = Object.assign({}, Reflect.get(_src_cli_approvals_list_tsx__rspack_import_4, 'default'), _src_cli_approvals_list_tsx__rspack_import_4);
                 const route1 = Object.assign({}, Reflect.get(_src_cli_approvals_respond_tsx__rspack_import_5, 'default'), _src_cli_approvals_respond_tsx__rspack_import_5);
                 const route2 = Object.assign({}, Reflect.get(_src_cli_bots_create_tsx__rspack_import_6, 'default'), _src_cli_bots_create_tsx__rspack_import_6);
@@ -42234,26 +42626,28 @@ var __webpack_modules__ = {
                 const route25 = Object.assign({}, Reflect.get(_src_cli_codex_wait_tsx__rspack_import_29, 'default'), _src_cli_codex_wait_tsx__rspack_import_29);
                 const route26 = Object.assign({}, Reflect.get(_src_cli_codex_watch_tsx__rspack_import_30, 'default'), _src_cli_codex_watch_tsx__rspack_import_30);
                 const route27 = Object.assign({}, Reflect.get(_src_cli_doctor_tsx__rspack_import_31, 'default'), _src_cli_doctor_tsx__rspack_import_31);
-                const route28 = Object.assign({}, Reflect.get(_src_cli_fresh_tsx__rspack_import_32, 'default'), _src_cli_fresh_tsx__rspack_import_32);
-                const route29 = Object.assign({}, Reflect.get(_src_cli_groups_add_tsx__rspack_import_33, 'default'), _src_cli_groups_add_tsx__rspack_import_33);
-                const route30 = Object.assign({}, Reflect.get(_src_cli_groups_create_tsx__rspack_import_34, 'default'), _src_cli_groups_create_tsx__rspack_import_34);
-                const route31 = Object.assign({}, Reflect.get(_src_cli_groups_delete_tsx__rspack_import_35, 'default'), _src_cli_groups_delete_tsx__rspack_import_35);
-                const route32 = Object.assign({}, Reflect.get(_src_cli_groups_get_tsx__rspack_import_36, 'default'), _src_cli_groups_get_tsx__rspack_import_36);
-                const route33 = Object.assign({}, Reflect.get(_src_cli_groups_list_tsx__rspack_import_37, 'default'), _src_cli_groups_list_tsx__rspack_import_37);
-                const route34 = Object.assign({}, Reflect.get(_src_cli_groups_members_tsx__rspack_import_38, 'default'), _src_cli_groups_members_tsx__rspack_import_38);
-                const route35 = Object.assign({}, Reflect.get(_src_cli_groups_remove_tsx__rspack_import_39, 'default'), _src_cli_groups_remove_tsx__rspack_import_39);
-                const route36 = Object.assign({}, Reflect.get(_src_cli_groups_set_tsx__rspack_import_40, 'default'), _src_cli_groups_set_tsx__rspack_import_40);
-                const route37 = Object.assign({}, Reflect.get(_src_cli_groups_update_tsx__rspack_import_41, 'default'), _src_cli_groups_update_tsx__rspack_import_41);
-                const route38 = Object.assign({}, Reflect.get(_src_cli_history_tsx__rspack_import_42, 'default'), _src_cli_history_tsx__rspack_import_42);
-                const route39 = Object.assign({}, Reflect.get(_src_cli_interrupt_tsx__rspack_import_43, 'default'), _src_cli_interrupt_tsx__rspack_import_43);
-                const route40 = Object.assign({}, Reflect.get(_src_cli_rollback_tsx__rspack_import_44, 'default'), _src_cli_rollback_tsx__rspack_import_44);
-                const route41 = Object.assign({}, Reflect.get(_src_cli_send_tsx__rspack_import_45, 'default'), _src_cli_send_tsx__rspack_import_45);
-                const route42 = Object.assign({}, Reflect.get(_src_cli_skills_add_tsx__rspack_import_46, 'default'), _src_cli_skills_add_tsx__rspack_import_46);
-                const route43 = Object.assign({}, Reflect.get(_src_cli_skills_list_tsx__rspack_import_47, 'default'), _src_cli_skills_list_tsx__rspack_import_47);
-                const route44 = Object.assign({}, Reflect.get(_src_cli_skills_remove_tsx__rspack_import_48, 'default'), _src_cli_skills_remove_tsx__rspack_import_48);
-                const route45 = Object.assign({}, Reflect.get(_src_cli_thread_tsx__rspack_import_49, 'default'), _src_cli_thread_tsx__rspack_import_49);
-                const route46 = Object.assign({}, Reflect.get(_src_cli_wait_tsx__rspack_import_50, 'default'), _src_cli_wait_tsx__rspack_import_50);
-                const pluginRoot = (0, _agent_bundle_runtime__rspack_import_51.E7)({
+                const route28 = Object.assign({}, Reflect.get(_src_cli_export_tsx__rspack_import_32, 'default'), _src_cli_export_tsx__rspack_import_32);
+                const route29 = Object.assign({}, Reflect.get(_src_cli_fresh_tsx__rspack_import_33, 'default'), _src_cli_fresh_tsx__rspack_import_33);
+                const route30 = Object.assign({}, Reflect.get(_src_cli_groups_add_tsx__rspack_import_34, 'default'), _src_cli_groups_add_tsx__rspack_import_34);
+                const route31 = Object.assign({}, Reflect.get(_src_cli_groups_create_tsx__rspack_import_35, 'default'), _src_cli_groups_create_tsx__rspack_import_35);
+                const route32 = Object.assign({}, Reflect.get(_src_cli_groups_delete_tsx__rspack_import_36, 'default'), _src_cli_groups_delete_tsx__rspack_import_36);
+                const route33 = Object.assign({}, Reflect.get(_src_cli_groups_get_tsx__rspack_import_37, 'default'), _src_cli_groups_get_tsx__rspack_import_37);
+                const route34 = Object.assign({}, Reflect.get(_src_cli_groups_list_tsx__rspack_import_38, 'default'), _src_cli_groups_list_tsx__rspack_import_38);
+                const route35 = Object.assign({}, Reflect.get(_src_cli_groups_members_tsx__rspack_import_39, 'default'), _src_cli_groups_members_tsx__rspack_import_39);
+                const route36 = Object.assign({}, Reflect.get(_src_cli_groups_remove_tsx__rspack_import_40, 'default'), _src_cli_groups_remove_tsx__rspack_import_40);
+                const route37 = Object.assign({}, Reflect.get(_src_cli_groups_set_tsx__rspack_import_41, 'default'), _src_cli_groups_set_tsx__rspack_import_41);
+                const route38 = Object.assign({}, Reflect.get(_src_cli_groups_update_tsx__rspack_import_42, 'default'), _src_cli_groups_update_tsx__rspack_import_42);
+                const route39 = Object.assign({}, Reflect.get(_src_cli_history_tsx__rspack_import_43, 'default'), _src_cli_history_tsx__rspack_import_43);
+                const route40 = Object.assign({}, Reflect.get(_src_cli_interrupt_tsx__rspack_import_44, 'default'), _src_cli_interrupt_tsx__rspack_import_44);
+                const route41 = Object.assign({}, Reflect.get(_src_cli_rollback_tsx__rspack_import_45, 'default'), _src_cli_rollback_tsx__rspack_import_45);
+                const route42 = Object.assign({}, Reflect.get(_src_cli_search_tsx__rspack_import_46, 'default'), _src_cli_search_tsx__rspack_import_46);
+                const route43 = Object.assign({}, Reflect.get(_src_cli_send_tsx__rspack_import_47, 'default'), _src_cli_send_tsx__rspack_import_47);
+                const route44 = Object.assign({}, Reflect.get(_src_cli_skills_add_tsx__rspack_import_48, 'default'), _src_cli_skills_add_tsx__rspack_import_48);
+                const route45 = Object.assign({}, Reflect.get(_src_cli_skills_list_tsx__rspack_import_49, 'default'), _src_cli_skills_list_tsx__rspack_import_49);
+                const route46 = Object.assign({}, Reflect.get(_src_cli_skills_remove_tsx__rspack_import_50, 'default'), _src_cli_skills_remove_tsx__rspack_import_50);
+                const route47 = Object.assign({}, Reflect.get(_src_cli_thread_tsx__rspack_import_51, 'default'), _src_cli_thread_tsx__rspack_import_51);
+                const route48 = Object.assign({}, Reflect.get(_src_cli_wait_tsx__rspack_import_52, 'default'), _src_cli_wait_tsx__rspack_import_52);
+                const pluginRoot = (0, _agent_bundle_runtime__rspack_import_53.E7)({
                     fallback: (0, node_url__rspack_import_2.fileURLToPath)(new URL('..', import.meta.url)),
                     stateAnchor: 'user-data'
                 });
@@ -42347,62 +42741,68 @@ var __webpack_modules__ = {
                     "cli:doctor": Object.freeze({
                         module: route27
                     }),
-                    "cli:fresh": Object.freeze({
+                    "cli:export": Object.freeze({
                         module: route28
                     }),
-                    "cli:groups/add": Object.freeze({
+                    "cli:fresh": Object.freeze({
                         module: route29
                     }),
-                    "cli:groups/create": Object.freeze({
+                    "cli:groups/add": Object.freeze({
                         module: route30
                     }),
-                    "cli:groups/delete": Object.freeze({
+                    "cli:groups/create": Object.freeze({
                         module: route31
                     }),
-                    "cli:groups/get": Object.freeze({
+                    "cli:groups/delete": Object.freeze({
                         module: route32
                     }),
-                    "cli:groups/list": Object.freeze({
+                    "cli:groups/get": Object.freeze({
                         module: route33
                     }),
-                    "cli:groups/members": Object.freeze({
+                    "cli:groups/list": Object.freeze({
                         module: route34
                     }),
-                    "cli:groups/remove": Object.freeze({
+                    "cli:groups/members": Object.freeze({
                         module: route35
                     }),
-                    "cli:groups/set": Object.freeze({
+                    "cli:groups/remove": Object.freeze({
                         module: route36
                     }),
-                    "cli:groups/update": Object.freeze({
+                    "cli:groups/set": Object.freeze({
                         module: route37
                     }),
-                    "cli:history": Object.freeze({
+                    "cli:groups/update": Object.freeze({
                         module: route38
                     }),
-                    "cli:interrupt": Object.freeze({
+                    "cli:history": Object.freeze({
                         module: route39
                     }),
-                    "cli:rollback": Object.freeze({
+                    "cli:interrupt": Object.freeze({
                         module: route40
                     }),
-                    "cli:send": Object.freeze({
+                    "cli:rollback": Object.freeze({
                         module: route41
                     }),
-                    "cli:skills/add": Object.freeze({
+                    "cli:search": Object.freeze({
                         module: route42
                     }),
-                    "cli:skills/list": Object.freeze({
+                    "cli:send": Object.freeze({
                         module: route43
                     }),
-                    "cli:skills/remove": Object.freeze({
+                    "cli:skills/add": Object.freeze({
                         module: route44
                     }),
-                    "cli:thread": Object.freeze({
+                    "cli:skills/list": Object.freeze({
                         module: route45
                     }),
-                    "cli:wait": Object.freeze({
+                    "cli:skills/remove": Object.freeze({
                         module: route46
+                    }),
+                    "cli:thread": Object.freeze({
+                        module: route47
+                    }),
+                    "cli:wait": Object.freeze({
+                        module: route48
                     })
                 });
                 const commands = Object.freeze([
@@ -43881,6 +44281,116 @@ var __webpack_modules__ = {
                     },
                     {
                         "aliases": [],
+                        "description": "Export paginated conversation history for a Grok Bot bot or group as markdown, json, or jsonl.",
+                        "exitCode": "result",
+                        "options": [
+                            {
+                                "description": "Start exporting entries strictly before this sequence cursor",
+                                "key": "beforeSeq",
+                                "kind": "number",
+                                "option": "before-seq",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Agents directory for --files mode",
+                                "key": "dir",
+                                "kind": "string",
+                                "option": "dir",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Force the on-disk agents store",
+                                "key": "files",
+                                "kind": "boolean",
+                                "option": "files",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "choices": [
+                                    "markdown",
+                                    "md",
+                                    "json",
+                                    "jsonl"
+                                ],
+                                "defaultValue": "markdown",
+                                "description": "Export format: markdown (or md), json, or jsonl",
+                                "key": "format",
+                                "kind": "enum",
+                                "option": "format",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Force the live gateway",
+                                "key": "gateway",
+                                "kind": "boolean",
+                                "option": "gateway",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "defaultValue": 500,
+                                "description": "Maximum total entries to export (1-5000)",
+                                "key": "limit",
+                                "kind": "number",
+                                "option": "limit",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "defaultValue": 25,
+                                "description": "Maximum pagination pages to fetch (1-100)",
+                                "key": "maxPages",
+                                "kind": "number",
+                                "option": "max-pages",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Optional file path to write the exported content",
+                                "key": "out",
+                                "kind": "string",
+                                "option": "out",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Lower timestamp bound (ISO-8601 or epoch ms)",
+                                "key": "since",
+                                "kind": "string",
+                                "option": "since",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Bot or group name or id",
+                                "key": "target",
+                                "kind": "string",
+                                "option": "target",
+                                "positional": 0,
+                                "repeated": false,
+                                "required": true
+                            },
+                            {
+                                "description": "Upper timestamp bound (ISO-8601 or epoch ms)",
+                                "key": "until",
+                                "kind": "string",
+                                "option": "until",
+                                "repeated": false,
+                                "required": false
+                            }
+                        ],
+                        "path": [
+                            "export"
+                        ],
+                        "rendered": true,
+                        "routeId": "cli:export"
+                    },
+                    {
+                        "aliases": [],
                         "description": "Start a fresh conversation on a Grok Bot bot or group (routes via box or temporal backend).",
                         "exitCode": "result",
                         "options": [
@@ -44603,6 +45113,85 @@ var __webpack_modules__ = {
                     },
                     {
                         "aliases": [],
+                        "description": "Search cloud conversation transcripts via box searchConversation or backend SearchGrokBotTranscripts.",
+                        "exitCode": "result",
+                        "options": [
+                            {
+                                "description": "Search entries strictly before this sequence number",
+                                "key": "beforeSeq",
+                                "kind": "number",
+                                "option": "before-seq",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Continuation token returned by a previous backend cloud search",
+                                "key": "continuation",
+                                "kind": "string",
+                                "option": "continuation",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Agents directory for --files mode",
+                                "key": "dir",
+                                "kind": "string",
+                                "option": "dir",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Force the on-disk agents store",
+                                "key": "files",
+                                "kind": "boolean",
+                                "option": "files",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Force the live gateway",
+                                "key": "gateway",
+                                "kind": "boolean",
+                                "option": "gateway",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "defaultValue": 20,
+                                "description": "Maximum matches to return (1-200)",
+                                "key": "limit",
+                                "kind": "number",
+                                "option": "limit",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Search query text",
+                                "key": "query",
+                                "kind": "string",
+                                "option": "query",
+                                "positional": 0,
+                                "repeated": false,
+                                "required": true
+                            },
+                            {
+                                "description": "Optional bot or group name or id (omit for global backend search)",
+                                "key": "target",
+                                "kind": "string",
+                                "option": "target",
+                                "positional": 1,
+                                "repeated": false,
+                                "required": false
+                            }
+                        ],
+                        "path": [
+                            "search"
+                        ],
+                        "rendered": true,
+                        "routeId": "cli:search"
+                    },
+                    {
+                        "aliases": [],
                         "description": "Send a message to a Grok Bot bot or group by name or id.",
                         "exitCode": "result",
                         "options": [
@@ -44887,7 +45476,7 @@ var __webpack_modules__ = {
                     },
                     {
                         "aliases": [],
-                        "description": "Read the most recent messages in a Grok Bot bot or group thread.",
+                        "description": "Read recent or paginated messages in a Grok Bot bot or group thread.",
                         "exitCode": "zero",
                         "options": [
                             {
@@ -44895,6 +45484,14 @@ var __webpack_modules__ = {
                                 "key": "after",
                                 "kind": "string",
                                 "option": "after",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
+                                "description": "Read older entries strictly before this sequence cursor (from nextBeforeSeq)",
+                                "key": "beforeSeq",
+                                "kind": "number",
+                                "option": "before-seq",
                                 "repeated": false,
                                 "required": false
                             },
@@ -44940,7 +45537,7 @@ var __webpack_modules__ = {
                             },
                             {
                                 "defaultValue": 40,
-                                "description": "How many trailing entries to return (1-200)",
+                                "description": "How many entries to return (1-200)",
                                 "key": "limit",
                                 "kind": "number",
                                 "option": "limit",
@@ -44964,12 +45561,28 @@ var __webpack_modules__ = {
                                 "required": false
                             },
                             {
+                                "description": "Lower timestamp bound (ISO-8601 or epoch ms)",
+                                "key": "since",
+                                "kind": "string",
+                                "option": "since",
+                                "repeated": false,
+                                "required": false
+                            },
+                            {
                                 "key": "target",
                                 "kind": "string",
                                 "option": "target",
                                 "positional": 0,
                                 "repeated": false,
                                 "required": true
+                            },
+                            {
+                                "description": "Upper timestamp bound (ISO-8601 or epoch ms)",
+                                "key": "until",
+                                "kind": "string",
+                                "option": "until",
+                                "repeated": false,
+                                "required": false
                             }
                         ],
                         "path": [
@@ -45112,27 +45725,27 @@ var __webpack_modules__ = {
                         instanceId: processLifetime.instanceId,
                         pid: processLifetime.pid
                     };
-                    const result = await (0, _agent_bundle_runtime__rspack_import_52.iC)({
+                    const result = await (0, _agent_bundle_runtime__rspack_import_54.iC)({
                         capabilities: {
-                            command: (0, _agent_bundle_runtime__rspack_import_52.hU)(),
-                            filesystem: (0, _agent_bundle_runtime__rspack_import_52.hU)(),
-                            network: (0, _agent_bundle_runtime__rspack_import_52.hU)(),
-                            projectRoot: (0, _agent_bundle_runtime__rspack_import_52.qC)({
+                            command: (0, _agent_bundle_runtime__rspack_import_54.hU)(),
+                            filesystem: (0, _agent_bundle_runtime__rspack_import_54.hU)(),
+                            network: (0, _agent_bundle_runtime__rspack_import_54.hU)(),
+                            projectRoot: (0, _agent_bundle_runtime__rspack_import_54.qC)({
                                 root: cwd
                             }, 'derived')
                         },
-                        host: (0, _agent_bundle_runtime__rspack_import_52.hU)('unsupported-surface'),
+                        host: (0, _agent_bundle_runtime__rspack_import_54.hU)('unsupported-surface'),
                         invocation: {
                             kind: 'cli',
                             operationId: command.routeId,
                             surface: command.path.join(' ')
                         },
-                        lineage: (0, _agent_bundle_runtime__rspack_import_52.hU)('unsupported-surface'),
+                        lineage: (0, _agent_bundle_runtime__rspack_import_54.hU)('unsupported-surface'),
                         plugin: pluginRoot.identity,
                         process: processHit,
                         signal: context.signal,
-                        terminal: (0, _agent_bundle_runtime__rspack_import_52.qC)(context.terminal, 'native'),
-                        workspace: (0, _agent_bundle_runtime__rspack_import_52.qC)({
+                        terminal: (0, _agent_bundle_runtime__rspack_import_54.qC)(context.terminal, 'native'),
+                        workspace: (0, _agent_bundle_runtime__rspack_import_54.qC)({
                             root: cwd
                         }, 'derived')
                     }, async ()=>route.module.default({
@@ -45239,7 +45852,7 @@ var __webpack_modules__ = {
                             return stream;
                         }
                     });
-                    const dispatcher = (0, _agent_bundle_runtime__rspack_import_53.jK)(host);
+                    const dispatcher = (0, _agent_bundle_runtime__rspack_import_55.jK)(host);
                     return Object.freeze({
                         close: async ()=>{
                             await worker.terminate();
@@ -48707,6 +49320,8 @@ var __webpack_modules__ = {
                     transcript: (ref, limit, options)=>_gateway_js__rspack_import_1.bA(session, ref, limit, options),
                     thread: (ref, rootId, options)=>_gateway_js__rspack_import_1.fG(session, ref, rootId, options),
                     wait: (ref, options)=>_gateway_js__rspack_import_1.Lb(session, ref, options),
+                    exportTranscript: (ref, options)=>_gateway_js__rspack_import_1.$F(session, ref, options),
+                    search: (query, options)=>_gateway_js__rspack_import_1.Ax(session, query, options),
                     interrupt: (ref, options)=>_gateway_js__rspack_import_1.IS(session, ref, options),
                     fresh: (ref, options)=>_gateway_js__rspack_import_1.mV(session, ref, options),
                     rollback: (ref, options)=>_gateway_js__rspack_import_1.il(session, ref, options),
@@ -48739,6 +49354,12 @@ var __webpack_modules__ = {
                 },
                 wait: async ()=>{
                     throw new _store_js__rspack_import_0.AD("wait requires the live gateway");
+                },
+                exportTranscript: async ()=>{
+                    throw new _store_js__rspack_import_0.AD("export requires the live gateway");
+                },
+                search: async ()=>{
+                    throw new _store_js__rspack_import_0.AD("search requires the live gateway");
                 },
                 interrupt: async ()=>{
                     throw new _store_js__rspack_import_0.AD("interrupt requires the live gateway");
@@ -49249,6 +49870,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function stripTerminalControls(text) {
             return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b./g, "").replace(/[\u0000-\u001F\u007F-\u009F]/g, "");
         }
+        function stripTerminalControlsMultiline(text) {
+            return String(text).replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "").replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, "").replace(/\u001b./g, "").replace(/[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g, "");
+        }
         function summarize(rec) {
             return {
                 id: rec.id,
@@ -49274,27 +49898,27 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const kind = rec.isGroup ? "group" : "bot";
             const members = rec.isGroup ? rec.memberIds.map((id)=>{
                 const m = all.find((r)=>r.id === id);
-                return m ? m.name + " (" + id + ")" : id;
+                return m ? stripTerminalControls(m.name) + " (" + stripTerminalControls(id) + ")" : stripTerminalControls(id);
             }).join(", ") : "";
-            const title = rec.title ? " - " + rec.title : "";
-            const desc = rec.description ? "\n    " + rec.description : "";
+            const title = rec.title ? " - " + stripTerminalControls(rec.title) : "";
+            const desc = rec.description ? "\n    " + stripTerminalControlsMultiline(rec.description) : "";
             const avatar = rec.avatarShape || rec.avatarColor ? "\n    avatar: " + [
                 rec.avatarShape,
                 rec.avatarColor
-            ].filter(Boolean).join(" ") : "";
+            ].filter(Boolean).map(stripTerminalControls).join(" ") : "";
             const settings = [];
-            if (rec.harness) settings.push("harness " + rec.harness);
+            if (rec.harness) settings.push("harness " + stripTerminalControls(rec.harness));
             if (rec.notifyOnAgentUpdates !== undefined) settings.push("notify " + (rec.notifyOnAgentUpdates ? "on" : "off"));
             if (rec.hiddenFromSidebar !== undefined) settings.push("hidden " + (rec.hiddenFromSidebar ? "on" : "off"));
             const settingsLine = settings.length ? "\n    " + settings.join(", ") : "";
             const extra = rec.isGroup ? "\n    members (" + rec.memberIds.length + "): " + (members || "(none)") : "";
-            return kind + "  " + rec.name + title + "\n    " + rec.id + desc + avatar + settingsLine + extra;
+            return kind + "  " + stripTerminalControls(rec.name) + title + "\n    " + stripTerminalControls(rec.id) + desc + avatar + settingsLine + extra;
         }
         function formatTranscript(out, { full = false } = {}) {
             const rec = out.target;
             const payload = out.transcript || out.thread || {};
             const entries = (0, _transcript_js__rspack_import_0.xw)(payload);
-            const header = (rec.isGroup ? "group" : "bot") + "  " + rec.name + "\n    " + rec.id;
+            const header = (rec.isGroup ? "group" : "bot") + "  " + stripTerminalControls(rec.name) + "\n    " + stripTerminalControls(rec.id);
             if (!Array.isArray(entries) || entries.length === 0) {
                 return header + "\n    (no messages)";
             }
@@ -49303,12 +49927,33 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 ""
             ];
             for (const e of entries){
-                const role = e.role || e.kind || e.sender || e.type || "msg";
-                const text = (0, _transcript_js__rspack_import_0.u0)(e);
-                const id = e.id || "";
+                const role = stripTerminalControls(e.role || e.kind || e.sender || e.type || "msg");
+                const text = stripTerminalControlsMultiline((0, _transcript_js__rspack_import_0.u0)(e));
+                const id = e.id ? stripTerminalControls(e.id) : "";
                 lines.push("[" + role + (id ? " " + id : "") + "] " + (full ? text : truncateCliText(text)));
             }
             return lines.join("\n");
+        }
+        function formatTranscriptMarkdown(out) {
+            const rec = out.target;
+            const entries = Array.isArray(out.entries) ? out.entries : (0, _transcript_js__rspack_import_0.xw)(out.transcript || out.thread || {});
+            const kind = rec.isGroup ? "group" : "bot";
+            const lines = [
+                `# ${stripTerminalControls(rec.name)} (${kind}: ${stripTerminalControls(rec.id)})`,
+                ""
+            ];
+            if (entries.length === 0) {
+                lines.push("_(no messages)_");
+                return lines.join("\n");
+            }
+            for (const e of entries){
+                const role = stripTerminalControls(e.role || e.kind || e.sender || e.type || "message");
+                const id = e.id ? ` \`${stripTerminalControls(e.id)}\`` : "";
+                const ts = typeof e.timestampMs === "number" && Number.isFinite(e.timestampMs) ? ` — ${new Date(e.timestampMs).toISOString()}` : "";
+                const body = stripTerminalControlsMultiline((0, _transcript_js__rspack_import_0.u0)(e));
+                lines.push(`### ${role}${id}${ts}`, "", body || "_(empty)_", "");
+            }
+            return lines.join("\n").trimEnd();
         }
         function truncateCliText(text, max = 400) {
             if (text.length <= max) return text;
@@ -49388,6 +50033,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         __webpack_require__.d(__webpack_exports__, {
             Ks: ()=>describeDelivery,
             P2: ()=>formatCodexStatus,
+            Zq: ()=>formatTranscriptMarkdown,
             bM: ()=>formatRecord,
             e_: ()=>formatCodexQueue,
             eh: ()=>summarize,
@@ -49484,7 +50130,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             "listAgents",
             "getAgentWorkflows",
             "getAgentTranscriptTail",
-            "getAgentThread"
+            "getAgentTranscriptPage",
+            "getAgentThread",
+            "searchConversation"
         ]);
         const reconnectStates = new WeakMap();
         function assertGatewayActive(signal) {
@@ -50144,10 +50792,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (Object.keys(extras).length && rec?.id) return updateAgent(session, rec.id, extras);
             return rec;
         }
-        async function setGroupMembers(session, groupRef, memberRefs) {
-            const records = await listAgents(session);
-            const group = resolveFromList(records, groupRef);
-            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+        async function applyGroupMembers(session, records, group, memberRefs) {
             const memberAgentIds = normalizeMemberIds(records, memberRefs);
             const data = await gatewayCall(session, "setGroupMembers", {
                 id: group.id,
@@ -50158,6 +50803,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 memberIds: memberAgentIds,
                 isGroup: true
             };
+        }
+        async function setGroupMembers(session, groupRef, memberRefs) {
+            const records = await listAgents(session);
+            const group = resolveFromList(records, groupRef);
+            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+            return applyGroupMembers(session, records, group, memberRefs);
         }
         async function addGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -50170,7 +50821,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     member.id
                 ])
             ];
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         async function removeGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -50178,7 +50829,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
             const member = resolveFromList(records, memberRef);
             const next = group.memberIds.filter((id)=>id !== member.id);
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         const SERVER_USER_MESSAGE_DELIVERIES = new Map([
             [
@@ -50846,29 +51497,298 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found"
             };
         }
+        function parseOptionalNonNegativeInt(value, label) {
+            if (value === undefined || value === null) return undefined;
+            const num = Number(value);
+            if (!Number.isInteger(num) || num < 0) {
+                throw new GatewayError(`${label} must be a non-negative integer.`);
+            }
+            return num;
+        }
+        function parseOptionalTimestampMs(value, label) {
+            if (value === undefined || value === null) return undefined;
+            if (typeof value === "number") {
+                if (!Number.isFinite(value) || value < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return Math.trunc(value);
+            }
+            const str = String(value).trim();
+            if (!str) return undefined;
+            if (/^\d+$/.test(str)) {
+                const num = Number(str);
+                if (!Number.isSafeInteger(num) || num < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return num;
+            }
+            const parsed = Date.parse(str);
+            if (!Number.isFinite(parsed) || parsed < 0) {
+                throw new GatewayError(`Invalid ${label} timestamp "${value}". Use ISO-8601 or epoch milliseconds.`);
+            }
+            return parsed;
+        }
+        async function fetchTranscriptPageById(session, agentId, limit, { beforeSeq, sinceMs, untilMs, signal } = {}) {
+            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
+            const seq = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const since = parseOptionalTimestampMs(sinceMs, "since");
+            const until = parseOptionalTimestampMs(untilMs, "until");
+            if (since !== undefined && until !== undefined && since > until) {
+                throw new GatewayError("since must be earlier than or equal to until.");
+            }
+            if (since !== undefined || until !== undefined) {
+                const body = {
+                    id: agentId,
+                    limit: bounded,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...since !== undefined ? {
+                        sinceMs: since
+                    } : {},
+                    untilMs: until !== undefined ? until : Date.now()
+                };
+                return gatewayCall(session, "getAgentTranscriptPage", body, {
+                    signal
+                });
+            }
+            const body = {
+                id: agentId,
+                limit: bounded,
+                ...seq !== undefined ? {
+                    beforeSeq: seq
+                } : {}
+            };
+            return gatewayCall(session, "getAgentTranscriptTail", body, {
+                signal
+            });
+        }
         async function getTranscriptTail(session, ref, limit = 40, options = {}) {
             const rec = await resolveRef(session, ref, {
                 signal: options?.signal
             });
-            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-            const body = {
-                id: rec.id,
-                limit: bounded
-            };
-            if (options && options.beforeSeq !== undefined && options.beforeSeq !== null) {
-                const seq = Number(options.beforeSeq);
-                if (!Number.isInteger(seq) || seq < 0) {
-                    throw new GatewayError("beforeSeq must be a non-negative integer.");
-                }
-                body.beforeSeq = seq;
-            }
-            const data = await gatewayCall(session, "getAgentTranscriptTail", body, {
-                signal: options?.signal
-            });
+            const data = await fetchTranscriptPageById(session, rec.id, limit, options);
             return {
                 target: rec,
                 transcript: data
             };
+        }
+        async function exportTranscript(session, ref, options = {}) {
+            const { beforeSeq, sinceMs, untilMs, limit = 500, maxPages = 25, pageSize = 200, signal } = options;
+            const maxEntries = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 5000);
+            const boundedPages = Math.min(Math.max(Math.trunc(Number(maxPages) || 25), 1), 100);
+            const boundedPageSize = Math.min(Math.max(Math.trunc(Number(pageSize) || 200), 1), 200);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            let cursor = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const seenIds = new Set();
+            const collected = [];
+            let pages = 0;
+            let truncated = false;
+            let nextBeforeSeq;
+            for(let pageIndex = 0; pageIndex < boundedPages; pageIndex += 1){
+                assertGatewayActive(signal);
+                const remaining = maxEntries - collected.length;
+                if (remaining <= 0) {
+                    truncated = nextBeforeSeq !== undefined;
+                    break;
+                }
+                const reqLimit = Math.min(boundedPageSize, remaining);
+                const data = await fetchTranscriptPageById(session, target.id, reqLimit, {
+                    beforeSeq: cursor,
+                    sinceMs,
+                    untilMs,
+                    signal
+                });
+                pages += 1;
+                const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+                const deduped = [];
+                for (const entry of rawEntries){
+                    const id = (0, _transcript_js__rspack_import_6.p2)(entry);
+                    if (id) {
+                        if (seenIds.has(id)) continue;
+                        seenIds.add(id);
+                    }
+                    deduped.push(entry);
+                }
+                if (deduped.length > 0) {
+                    collected.unshift(...deduped);
+                }
+                const rawNext = data?.nextBeforeSeq;
+                const candidateNext = typeof rawNext === "number" && Number.isInteger(rawNext) && rawNext > 0 ? rawNext : undefined;
+                if (candidateNext === undefined || cursor !== undefined && candidateNext >= cursor) {
+                    nextBeforeSeq = undefined;
+                    break;
+                }
+                nextBeforeSeq = candidateNext;
+                cursor = candidateNext;
+                if (collected.length >= maxEntries || pageIndex === boundedPages - 1) {
+                    truncated = true;
+                    break;
+                }
+            }
+            const finalEntries = collected.length > maxEntries ? collected.slice(-maxEntries) : collected;
+            return {
+                target,
+                entries: finalEntries,
+                pages,
+                truncated,
+                ...nextBeforeSeq !== undefined ? {
+                    nextBeforeSeq
+                } : {}
+            };
+        }
+        function normalizeServerSearchMatch(raw) {
+            if (!raw || typeof raw !== "object") return null;
+            const agentId = pick(raw, "agentId", "agent_id") || "";
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = raw.role === "user" ? "user" : typeof raw.role === "string" && raw.role ? raw.role : "assistant";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        function normalizeBoxSearchMatch(raw, fallbackAgentId) {
+            if (!raw || typeof raw !== "object") return null;
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const agentId = pick(raw, "agentId", "agent_id") || fallbackAgentId || "";
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = typeof raw.role === "string" && raw.role ? raw.role : typeof raw.kind === "string" && raw.kind ? raw.kind : "message";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.content === "string" ? raw.content : raw.message && typeof raw.message === "object" && typeof raw.message.content === "string" ? raw.message.content : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        async function searchTranscripts(session, query, options = {}) {
+            const q = String(query ?? "").trim();
+            if (!q) throw new GatewayError("Search query cannot be empty.");
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(options.limit) || 20), 1), 200);
+            const seq = parseOptionalNonNegativeInt(options.beforeSeq, "beforeSeq");
+            const continuation = typeof options.continuation === "string" && options.continuation.trim() ? options.continuation.trim() : undefined;
+            const { signal, appSessionOptions } = options;
+            assertGatewayActive(signal);
+            const searchViaServer = async (creds, agentId)=>{
+                const payload = {
+                    target: 1,
+                    query: q,
+                    limit: boundedLimit,
+                    ...agentId ? {
+                        agentId
+                    } : {},
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...continuation ? {
+                        continuation
+                    } : {}
+                };
+                const data = await backendCall(creds, "SearchGrokBotTranscripts", payload, {
+                    signal
+                });
+                const rawMatches = Array.isArray(data?.messageMatches) ? data.messageMatches : Array.isArray(data?.message_matches) ? data.message_matches : [];
+                const matches = rawMatches.map(normalizeServerSearchMatch).filter(Boolean);
+                const nextCont = pick(data, "continuation");
+                const complete = Boolean(data?.complete);
+                const coverage = nextCont ? "resumable" : complete ? "complete" : "recent";
+                return {
+                    route: "server",
+                    query: q,
+                    matches,
+                    coverage,
+                    complete,
+                    ...nextCont ? {
+                        continuation: String(nextCont)
+                    } : {}
+                };
+            };
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            if (options.target === undefined || options.target === null || String(options.target).trim() === "") {
+                if (!creds) {
+                    throw new GatewayError("Global cloud search requires active Grok Bot account credentials or CURSOR_ACCESS_TOKEN (or pass a target bot/group to search via the box gateway).", {
+                        method: "SearchGrokBotTranscripts",
+                        reason: "auth-failed",
+                        hint: "Sign in to Grok Bot desktop, set CURSOR_ACCESS_TOKEN, or pass a <target> bot/group name."
+                    });
+                }
+                return searchViaServer(creds, undefined);
+            }
+            const target = await resolveRef(session, options.target, {
+                signal,
+                appSessionOptions,
+                fallbackToBackend: true
+            });
+            if ((target.harness === "temporal" || continuation !== undefined) && creds) {
+                const out = await searchViaServer(creds, target.id);
+                return {
+                    ...out,
+                    target
+                };
+            }
+            try {
+                const data = await gatewayCall(session, "searchConversation", {
+                    agentId: target.id,
+                    query: q,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    limit: boundedLimit
+                }, {
+                    signal
+                });
+                const rawList = Array.isArray(data) ? data : Array.isArray(data?.matches) ? data.matches : Array.isArray(data?.entries) ? data.entries : Array.isArray(data?.results) ? data.results : [];
+                const matches = rawList.map((m)=>normalizeBoxSearchMatch(m, target.id)).filter(Boolean);
+                const nextBeforeSeq = typeof data?.nextBeforeSeq === "number" && Number.isInteger(data.nextBeforeSeq) && data.nextBeforeSeq > 0 ? data.nextBeforeSeq : undefined;
+                return {
+                    route: "box",
+                    target,
+                    query: q,
+                    matches,
+                    coverage: nextBeforeSeq !== undefined ? "resumable" : "complete",
+                    complete: nextBeforeSeq === undefined,
+                    ...nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq
+                    } : {}
+                };
+            } catch (boxErr) {
+                if (creds && boxErr instanceof GatewayError && (isServerBotBoxRejection(boxErr) || BACKEND_FALLBACK_REASONS.has(boxErr.reason))) {
+                    const out = await searchViaServer(creds, target.id);
+                    return {
+                        ...out,
+                        target
+                    };
+                }
+                throw boxErr;
+            }
         }
         async function getThread(session, ref, rootId, options = {}) {
             const rec = await resolveRef(session, ref, {
@@ -51389,7 +52309,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
         }
         __webpack_require__.d(__webpack_exports__, {
+            $F: ()=>exportTranscript,
             A0: ()=>removeGroupMember,
+            Ax: ()=>searchTranscripts,
             B6: ()=>probeGateway,
             IS: ()=>interruptAgentRun,
             L5: ()=>addSkill,
