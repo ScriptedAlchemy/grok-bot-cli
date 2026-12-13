@@ -413,9 +413,67 @@ function unwrapOne(data) {
   return asRecord(data.agent || data);
 }
 
-export async function listAgents(session, { signal } = {}) {
-  const data = await gatewayCall(session, "listAgents", {}, { signal });
-  return unwrapList(data).map(asRecord).filter((r) => r && r.id);
+function asServerAgentRecord(agent) {
+  if (!agent) return null;
+  const id = agent.agentId || agent.agent_id || agent.id;
+  const memberIds = agent.memberAgentIds || agent.member_agent_ids || agent.memberIds || [];
+  const harness = typeof agent.harness === "string" && agent.harness ? agent.harness : undefined;
+  const rawKind = agent.kind;
+  const isRoom =
+    rawKind === 2 ||
+    rawKind === "2" ||
+    rawKind === "ROOM" ||
+    rawKind === "GROK_BOT_AGENT_KIND_ROOM";
+  const isAgent =
+    rawKind === 1 ||
+    rawKind === "1" ||
+    rawKind === "AGENT" ||
+    rawKind === "GROK_BOT_AGENT_KIND_AGENT";
+  return {
+    id,
+    name: agent.name || "",
+    title: agent.title || "",
+    description: agent.description || "",
+    avatarShape: agent.avatarShape || agent.avatar_shape || "",
+    avatarColor: agent.avatarColor || agent.avatar_color || "",
+    ...(harness !== undefined ? { harness } : {}),
+    isGroup: isRoom || (!isAgent && Array.isArray(memberIds) && memberIds.length > 0),
+    memberIds: Array.isArray(memberIds) ? memberIds : [],
+  };
+}
+
+const BACKEND_FALLBACK_REASONS = new Set(["gateway-hibernated", "gateway-not-found", "gateway-unavailable"]);
+
+export async function listServerAgents(session, { signal, appSessionOptions } = {}) {
+  const creds = resolveBackendCredentials(session, { appSessionOptions });
+  if (!creds) {
+    throw new GatewayError("Backend credentials unavailable for ListGrokBotAgents.", {
+      method: "ListGrokBotAgents",
+      reason: "auth-failed",
+      hint: "Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN.",
+    });
+  }
+  const data = await backendCall(creds, "ListGrokBotAgents", { includeTeamAgents: true }, { signal });
+  return unwrapList(data).map(asServerAgentRecord).filter((r) => r && r.id);
+}
+
+export async function listAgents(session, { signal, appSessionOptions, fallbackToBackend = false } = {}) {
+  try {
+    const data = await gatewayCall(session, "listAgents", {}, { signal });
+    return unwrapList(data).map(asRecord).filter((r) => r && r.id);
+  } catch (error) {
+    if (
+      fallbackToBackend &&
+      error instanceof GatewayError &&
+      BACKEND_FALLBACK_REASONS.has(error.reason)
+    ) {
+      const creds = resolveBackendCredentials(session, { appSessionOptions });
+      if (creds) {
+        return listServerAgents(session, { signal, appSessionOptions });
+      }
+    }
+    throw error;
+  }
 }
 
 function resolveFromList(records, ref) {
@@ -436,8 +494,8 @@ function resolveFromList(records, ref) {
   });
 }
 
-export async function resolveRef(session, ref, { signal } = {}) {
-  return resolveFromList(await listAgents(session, { signal }), ref);
+export async function resolveRef(session, ref, { signal, appSessionOptions, fallbackToBackend = false } = {}) {
+  return resolveFromList(await listAgents(session, { signal, appSessionOptions, fallbackToBackend }), ref);
 }
 
 export async function createAgent(session, input) {
@@ -452,27 +510,81 @@ export async function createAgent(session, input) {
   return unwrapOne(data);
 }
 
-export async function updateAgent(session, ref, patch = {}) {
-  const rec = await resolveRef(session, ref);
+export async function updateAgent(session, ref, patch = {}, extra = {}) {
+  const hasProfilePatch =
+    patch.name !== undefined ||
+    patch.description !== undefined ||
+    patch.title !== undefined ||
+    patch.avatarShape !== undefined ||
+    patch.avatarColor !== undefined;
+  const hasClientStatePatch =
+    patch.notifyOnAgentUpdates !== undefined ||
+    patch.hiddenFromSidebar !== undefined;
+  const rec = await resolveRef(session, ref, {
+    signal: extra.signal,
+    appSessionOptions: extra.appSessionOptions,
+    fallbackToBackend: !hasProfilePatch && hasClientStatePatch,
+  });
   if (patch.name !== undefined && !String(patch.name).trim()) {
     throw new GatewayError("Name cannot be blank.");
   }
-  const profile = {
-    name: patch.name !== undefined ? String(patch.name).trim() : rec.name,
-    description: patch.description !== undefined ? String(patch.description) : rec.description,
-  };
-  if (patch.title !== undefined) profile.title = String(patch.title);
-  if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, AVATAR_SHAPES);
-  if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, AVATAR_COLORS);
-  await gatewayCall(session, "updateAgent", { id: rec.id, profile });
-  if (patch.notifyOnAgentUpdates !== undefined) {
-    await gatewayCall(session, "setAgentNotifyOnUpdates", { id: rec.id, isEnabled: Boolean(patch.notifyOnAgentUpdates) });
+  if (hasProfilePatch || !hasClientStatePatch) {
+    const profile = {
+      name: patch.name !== undefined ? String(patch.name).trim() : rec.name,
+      description: patch.description !== undefined ? String(patch.description) : rec.description,
+    };
+    if (patch.title !== undefined) profile.title = String(patch.title);
+    if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, AVATAR_SHAPES);
+    if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, AVATAR_COLORS);
+    await gatewayCall(session, "updateAgent", { id: rec.id, profile }, { signal: extra.signal });
   }
-  if (patch.hiddenFromSidebar !== undefined) {
-    await gatewayCall(session, "setAgentHiddenFromSidebar", { id: rec.id, isHidden: Boolean(patch.hiddenFromSidebar) });
+  let usedServerClientState = false;
+  if (hasClientStatePatch) {
+    const clientStatePayload = {
+      agentId: rec.id,
+      ...(patch.notifyOnAgentUpdates !== undefined
+        ? { notifyOnUpdatesEnabled: Boolean(patch.notifyOnAgentUpdates) }
+        : {}),
+      ...(patch.hiddenFromSidebar !== undefined
+        ? { hiddenFromSidebar: Boolean(patch.hiddenFromSidebar) }
+        : {}),
+    };
+    const creds = resolveBackendCredentials(session, { appSessionOptions: extra.appSessionOptions });
+    if (rec.harness === "temporal" && creds) {
+      await backendCall(creds, "SetGrokBotAgentClientState", clientStatePayload, { signal: extra.signal });
+      usedServerClientState = true;
+    } else {
+      try {
+        if (patch.notifyOnAgentUpdates !== undefined) {
+          await gatewayCall(session, "setAgentNotifyOnUpdates", { id: rec.id, isEnabled: Boolean(patch.notifyOnAgentUpdates) }, { signal: extra.signal });
+        }
+        if (patch.hiddenFromSidebar !== undefined) {
+          await gatewayCall(session, "setAgentHiddenFromSidebar", { id: rec.id, isHidden: Boolean(patch.hiddenFromSidebar) }, { signal: extra.signal });
+        }
+      } catch (boxErr) {
+        if (isServerBotBoxRejection(boxErr) && creds) {
+          await backendCall(creds, "SetGrokBotAgentClientState", clientStatePayload, { signal: extra.signal });
+          usedServerClientState = true;
+        } else {
+          throw boxErr;
+        }
+      }
+    }
   }
-  const fresh = (await listAgents(session)).find((r) => r.id === rec.id);
-  return fresh || rec;
+  const fresh = (await listAgents(session, {
+    signal: extra.signal,
+    appSessionOptions: extra.appSessionOptions,
+    fallbackToBackend: usedServerClientState,
+  })).find((r) => r.id === rec.id);
+  const merged = fresh || rec;
+  if (usedServerClientState) {
+    return {
+      ...merged,
+      ...(patch.notifyOnAgentUpdates !== undefined ? { notifyOnAgentUpdates: Boolean(patch.notifyOnAgentUpdates) } : {}),
+      ...(patch.hiddenFromSidebar !== undefined ? { hiddenFromSidebar: Boolean(patch.hiddenFromSidebar) } : {}),
+    };
+  }
+  return merged;
 }
 
 export async function deleteAgent(session, ref) {
@@ -703,29 +815,60 @@ function resolveBackendCredentials(session, { appSessionOptions } = {}) {
   return null;
 }
 
-async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+function isServerBotBoxRejection(error) {
+  return error instanceof GatewayError && error.status === 409 && error.reason === "server-bot-unsupported";
+}
+
+function assertNoServerRefusal(body, method) {
+  if (!body || typeof body !== "object" || !body.refusal || typeof body.refusal !== "object") return;
+  const refusal = body.refusal;
+  const failureCode = pick(refusal, "failureCode", "failure_code");
+  const refusalMessage = pick(refusal, "message") || failureCode || "refused";
+  const err = new GatewayError(
+    `${method} refused: ${redactSecrets(String(refusalMessage).slice(0, 300))}`,
+    {
+      method,
+      code: failureCode ? String(failureCode) : undefined,
+      reason: "server-request-refused",
+      hint: "The backend refused the request (not applied; inspect the refusal detail before retrying).",
+    },
+  );
+  err.delivery = "rejected";
+  throw err;
+}
+
+async function backendCall(credentials, method, payload = {}, { signal, timeZone, preserveDeadlineOnAbort = false } = {}) {
   assertGatewayActive(signal);
-  const url = assertAllowedCredentialUrl(backendBase(), { kind: "backend" }) + "/aiserver.v1.GrokBotService/GetGrokBotSendStatus";
-  const res = await fetch(url, {
+  const url = assertAllowedCredentialUrl(backendBase(), { kind: "backend" }) + "/aiserver.v1.GrokBotService/" + method;
+  const options = {
     method: "POST",
     redirect: "error",
-    signal: gatewayDeadline(signal),
+    signal: gatewayDeadline(preserveDeadlineOnAbort ? undefined : signal),
     headers: backendRpcHeaders(credentials.accessToken, {
       teamId: credentials.teamId,
       appSessionOptions: credentials.appSessionOptions,
+      ...(timeZone !== undefined ? { timeZone } : {}),
       requestId: randomUUID(),
     }),
-    body: JSON.stringify({ agentId, messageId }),
-  });
+    body: JSON.stringify(payload),
+  };
+  assertGatewayActive(signal);
+  const res = await fetch(url, options);
   const body = await readJson(res);
   if (!res.ok) {
     const detail = body.message || body.error || body.raw || res.statusText;
-    const classified = classifyHttpFailure("GetGrokBotSendStatus", res.status, res.headers, detail);
+    const classified = classifyHttpFailure(method, res.status, res.headers, detail);
+    const suffix = classified.hint ? ` — ${classified.hint}` : "";
     throw new GatewayError(
-      "GetGrokBotSendStatus failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)),
-      { status: res.status, method: "GetGrokBotSendStatus", ...classified },
+      method + " failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)) + suffix,
+      { status: res.status, method, ...classified },
     );
   }
+  return body;
+}
+
+async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+  const body = await backendCall(credentials, "GetGrokBotSendStatus", { agentId, messageId }, { signal });
   const echoEntryId = pick(body, "echoEntryId", "echo_entry_id");
   const rejectionCode = pick(body, "rejectionCode", "rejection_code");
   return {
@@ -736,8 +879,6 @@ async function getServerSendStatus(credentials, { agentId, messageId }, { signal
 }
 
 async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce, replyToId }, { signal } = {}) {
-  assertGatewayActive(signal);
-  const url = assertAllowedCredentialUrl(backendBase(), { kind: "backend" }) + "/aiserver.v1.GrokBotService/SendGrokBotUserMessage";
   const payload = {
     agentId,
     messageId: clientNonce,
@@ -748,30 +889,11 @@ async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce
     sendSource: 1, // GrokBotSendSource.CHAT
   };
   if (replyToId) payload.replyToId = replyToId;
-  const options = {
-    method: "POST",
-    redirect: "error",
-    signal: gatewayDeadline(undefined),
-    headers: backendRpcHeaders(credentials.accessToken, {
-      teamId: credentials.teamId,
-      appSessionOptions: credentials.appSessionOptions,
-      timeZone: detectDeviceTimeZone(),
-      requestId: randomUUID(),
-    }),
-    body: JSON.stringify(payload),
-  };
-  assertGatewayActive(signal); // Final synchronous boundary before transmission.
-  const res = await fetch(url, options);
-  const body = await readJson(res);
-  if (!res.ok) {
-    const detail = body.message || body.error || body.raw || res.statusText;
-    const classified = classifyHttpFailure("SendGrokBotUserMessage", res.status, res.headers, detail);
-    const suffix = classified.hint ? ` — ${classified.hint}` : "";
-    throw new GatewayError(
-      "SendGrokBotUserMessage failed: " + res.status + " " + redactSecrets(String(detail).slice(0, 300)) + suffix,
-      { status: res.status, method: "SendGrokBotUserMessage", ...classified },
-    );
-  }
+  const body = await backendCall(credentials, "SendGrokBotUserMessage", payload, {
+    signal,
+    timeZone: detectDeviceTimeZone(),
+    preserveDeadlineOnAbort: true,
+  });
   const delivery = normalizeUserMessageDelivery(body.delivery);
   if (delivery === "REFUSED") {
     const refusal = body.refusal && typeof body.refusal === "object" ? body.refusal : {};
@@ -1291,29 +1413,156 @@ export async function waitForReply(session, ref, options = {}) {
   }
 }
 
-export async function listGrokApprovals(session, ref) {
-  const { target, transcript } = await getTranscriptTail(session, ref, 200);
+async function readGrokApprovals(session, ref, options = {}) {
+  const { target, transcript } = await getTranscriptTail(session, ref, 200, options);
   if (!Array.isArray(transcript?.entries) || transcript.entries.length > 200) throw new GatewayError("Invalid approval transcript coverage");
   return {
+    record: target,
     target: { id: target.id, name: target.name },
     approvals: transcript.entries.map(grokApproval).filter(Boolean),
     coverage: "Latest 200 transcript entries only; older requests require the owning Grok UI.",
   };
 }
 
-export async function respondGrokApproval(session, ref, input) {
+export async function listGrokApprovals(session, ref, options = {}) {
+  const { target, approvals, coverage } = await readGrokApprovals(session, ref, options);
+  return { target, approvals, coverage };
+}
+
+export async function respondGrokApproval(session, ref, input, extra = {}) {
   const { entryId, requestId, decision } = grokApprovalResponseSchema.parse({ ...input, target: ref });
-  const { target, approvals } = await listGrokApprovals(session, ref);
+  const { record, target, approvals } = await readGrokApprovals(session, ref, { signal: extra.signal });
   const matches = approvals.filter(card => card.entryId === entryId && card.requestId === requestId);
   if (matches.length !== 1) throw new GatewayError("Stale, foreign or unsupported Grok approval; refresh pending requests or use the owning Grok UI");
   const approval = matches[0];
   if (decision === "accept" && approval.truncated) throw new GatewayError("Approval details are truncated; acceptance requires the owning Grok UI");
   const local = approval.type === "local-tool-permission";
-  await gatewayCall(session, local ? "resolveLocalToolPermission" : "resolveAutoReviewApproval", {
-    agentId: target.id, entryId, requestId,
-    resolution: local ? (decision === "accept" ? "allow-once" : "deny") : (decision === "accept" ? "approved" : "denied"),
+
+  const resolveViaServer = async (creds) => {
+    if (local) {
+      // GrokBotLocalToolPermissionCardResolution: 1 = ALLOW_ONCE, 2 = DENY
+      const body = await backendCall(creds, "ResolveGrokBotLocalToolPermission", {
+        agentId: target.id,
+        entryId,
+        requestId,
+        resolution: decision === "accept" ? 1 : 2,
+      }, { signal: extra.signal });
+      assertNoServerRefusal(body, "ResolveGrokBotLocalToolPermission");
+    } else {
+      // GrokBotAutoReviewApprovalResolution: 1 = APPROVED, 2 = DENIED; approvalPlatform = "desktop"
+      await backendCall(creds, "ResolveGrokBotAutoReviewApproval", {
+        agentId: target.id,
+        requestId,
+        resolution: decision === "accept" ? 1 : 2,
+        approvalPlatform: "desktop",
+      }, { signal: extra.signal });
+    }
+  };
+
+  let usedServerRoute = false;
+  const creds = resolveBackendCredentials(session, { appSessionOptions: extra.appSessionOptions });
+  if (record.harness === "temporal" && creds) {
+    await resolveViaServer(creds);
+    usedServerRoute = true;
+  } else {
+    try {
+      await gatewayCall(session, local ? "resolveLocalToolPermission" : "resolveAutoReviewApproval", {
+        agentId: target.id, entryId, requestId,
+        resolution: local ? (decision === "accept" ? "allow-once" : "deny") : (decision === "accept" ? "approved" : "denied"),
+      }, { signal: extra.signal });
+    } catch (boxErr) {
+      if (isServerBotBoxRejection(boxErr) && creds) {
+        await resolveViaServer(creds);
+        usedServerRoute = true;
+      } else {
+        throw boxErr;
+      }
+    }
+  }
+  return { target, entryId, requestId, decision, delivery: "accepted", ...(usedServerRoute ? { route: "server" } : {}) };
+}
+
+async function runSessionControl(session, ref, { boxMethod, serverMethod, buildServerPayload, sessionId, signal, appSessionOptions }) {
+  assertGatewayActive(signal);
+  const rec = await resolveRef(session, ref, { signal, appSessionOptions, fallbackToBackend: true });
+  const normalizedSessionId = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+  const boxPayload = { id: rec.id, ...(normalizedSessionId ? { sessionId: normalizedSessionId } : {}) };
+  const serverPayload = buildServerPayload(rec.id, normalizedSessionId);
+  const creds = resolveBackendCredentials(session, { appSessionOptions });
+
+  let route = "box";
+  let data;
+  if (rec.harness === "temporal" && creds) {
+    route = "server";
+    data = await backendCall(creds, serverMethod, serverPayload, { signal });
+  } else {
+    try {
+      data = await gatewayCall(session, boxMethod, boxPayload, { signal });
+    } catch (boxErr) {
+      if (isServerBotBoxRejection(boxErr) && creds) {
+        route = "server";
+        data = await backendCall(creds, serverMethod, serverPayload, { signal });
+      } else {
+        throw boxErr;
+      }
+    }
+  }
+  return { target: rec, route, data: data && typeof data === "object" ? data : {}, ...(normalizedSessionId ? { sessionId: normalizedSessionId } : {}) };
+}
+
+export async function interruptAgentRun(session, ref, options = {}) {
+  const out = await runSessionControl(session, ref, {
+    boxMethod: "interruptAgentRun",
+    serverMethod: "InterruptGrokBotAgentRun",
+    buildServerPayload: (agentId, sessionId) => ({
+      agentId,
+      reason: "user_interrupt",
+      ...(sessionId ? { sessionId } : {}),
+    }),
+    ...options,
   });
-  return { target, entryId, requestId, decision, delivery: "accepted" };
+  return {
+    target: out.target,
+    route: out.route,
+    hadActiveRun: Boolean(out.data.hadActiveRun ?? out.data.had_active_run ?? false),
+    ...(out.sessionId ? { sessionId: out.sessionId } : {}),
+  };
+}
+
+export async function startFreshConversation(session, ref, options = {}) {
+  const out = await runSessionControl(session, ref, {
+    boxMethod: "startFreshConversation",
+    serverMethod: "StartFreshGrokBotConversation",
+    buildServerPayload: (agentId, sessionId) => ({
+      agentId,
+      ...(sessionId ? { sessionId } : {}),
+    }),
+    ...options,
+  });
+  return {
+    target: out.target,
+    route: out.route,
+    ok: true,
+    ...(out.sessionId ? { sessionId: out.sessionId } : {}),
+  };
+}
+
+export async function rollBackConversation(session, ref, options = {}) {
+  const out = await runSessionControl(session, ref, {
+    boxMethod: "rollBackConversation",
+    serverMethod: "RollBackGrokBotConversation",
+    buildServerPayload: (agentId, sessionId) => ({
+      agentId,
+      ...(sessionId ? { sessionId } : {}),
+    }),
+    ...options,
+  });
+  return {
+    target: out.target,
+    route: out.route,
+    ok: true,
+    ...(out.sessionId ? { sessionId: out.sessionId } : {}),
+  };
 }
 
 const PROBE_TIMEOUT_MS = 10_000;

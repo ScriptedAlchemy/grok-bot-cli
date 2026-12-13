@@ -4,9 +4,13 @@ import {
   connectGateway,
   getThread,
   getTranscriptTail,
+  interruptAgentRun,
   listAgents,
+  listServerAgents,
   probeGateway,
+  rollBackConversation,
   sendPrompt,
+  startFreshConversation,
   waitForReply,
 } from './core/gateway.js';
 import { entryText, transcriptDelta, transcriptEntries as unwrapEntries } from './core/transcript.js';
@@ -16,9 +20,13 @@ export {
   connectGateway,
   getThread,
   getTranscriptTail,
+  interruptAgentRun,
   listAgents,
+  listServerAgents,
   probeGateway,
+  rollBackConversation,
   sendPrompt,
+  startFreshConversation,
   transcriptDelta,
   waitForReply,
 };

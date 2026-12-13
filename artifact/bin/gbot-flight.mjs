@@ -10204,6 +10204,66 @@ var __webpack_modules__ = {
             resultSchema: resultSchema
         });
     },
+    "./src/cli/fresh.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
+        var _agent_bundle_runtime__rspack_import_2 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var _core_session_control_routes_js__rspack_import_1 = __webpack_require__("./src/core/session-control-routes.ts");
+        const config = {
+            description: 'Start a fresh conversation on a Grok Bot bot or group (routes via box or temporal backend).',
+            exitCode: 'result',
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    dir: {
+                        description: 'Agents directory for --files mode',
+                        type: 'string'
+                    },
+                    files: {
+                        description: 'Force the on-disk agents store',
+                        type: 'boolean'
+                    },
+                    gateway: {
+                        description: 'Force the live gateway',
+                        type: 'boolean'
+                    },
+                    sessionId: {
+                        description: 'Optional session id to scope the control operation',
+                        type: 'string'
+                    },
+                    target: {
+                        description: 'Bot or group name or id',
+                        type: 'string'
+                    }
+                },
+                required: [
+                    'target'
+                ],
+                type: 'object'
+            },
+            positionals: [
+                'target'
+            ]
+        };
+        const inputSchema = _core_session_control_routes_js__rspack_import_1.$G;
+        const resultSchema = _core_session_control_routes_js__rspack_import_1.EK;
+        async function fresh({ input, signal }) {
+            const { text, value } = await (0, _core_session_control_routes_js__rspack_import_1.Nn)('fresh', input, signal);
+            return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_2.g.Result, {
+                value: value,
+                children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_2.g.Text, {
+                    children: text
+                })
+            });
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            "default": ()=>fresh
+        }, {
+            config: config,
+            inputSchema: inputSchema,
+            resultSchema: resultSchema
+        });
+    },
     "./src/cli/groups/add.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
         __webpack_require__.r(__webpack_exports__);
         var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
@@ -10883,6 +10943,126 @@ var __webpack_modules__ = {
         }
         __webpack_require__.d(__webpack_exports__, {
             "default": ()=>history
+        }, {
+            config: config,
+            inputSchema: inputSchema,
+            resultSchema: resultSchema
+        });
+    },
+    "./src/cli/interrupt.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
+        var _agent_bundle_runtime__rspack_import_2 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var _core_session_control_routes_js__rspack_import_1 = __webpack_require__("./src/core/session-control-routes.ts");
+        const config = {
+            description: 'Interrupt an active run on a Grok Bot bot or group (routes via box or temporal backend).',
+            exitCode: 'result',
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    dir: {
+                        description: 'Agents directory for --files mode',
+                        type: 'string'
+                    },
+                    files: {
+                        description: 'Force the on-disk agents store',
+                        type: 'boolean'
+                    },
+                    gateway: {
+                        description: 'Force the live gateway',
+                        type: 'boolean'
+                    },
+                    sessionId: {
+                        description: 'Optional session id to scope the control operation',
+                        type: 'string'
+                    },
+                    target: {
+                        description: 'Bot or group name or id',
+                        type: 'string'
+                    }
+                },
+                required: [
+                    'target'
+                ],
+                type: 'object'
+            },
+            positionals: [
+                'target'
+            ]
+        };
+        const inputSchema = _core_session_control_routes_js__rspack_import_1.$G;
+        const resultSchema = _core_session_control_routes_js__rspack_import_1.EK;
+        async function interrupt({ input, signal }) {
+            const { text, value } = await (0, _core_session_control_routes_js__rspack_import_1.Nn)('interrupt', input, signal);
+            return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_2.g.Result, {
+                value: value,
+                children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_2.g.Text, {
+                    children: text
+                })
+            });
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            "default": ()=>interrupt
+        }, {
+            config: config,
+            inputSchema: inputSchema,
+            resultSchema: resultSchema
+        });
+    },
+    "./src/cli/rollback.tsx" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        __webpack_require__.r(__webpack_exports__);
+        var react_jsx_runtime__rspack_import_0 = __webpack_require__("./node_modules/react/jsx-runtime.react-server.js");
+        var _agent_bundle_runtime__rspack_import_2 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/506.js");
+        var _core_session_control_routes_js__rspack_import_1 = __webpack_require__("./src/core/session-control-routes.ts");
+        const config = {
+            description: 'Roll back the latest conversation turn on a Grok Bot bot or group (routes via box or temporal backend).',
+            exitCode: 'result',
+            inputJsonSchema: {
+                additionalProperties: false,
+                properties: {
+                    dir: {
+                        description: 'Agents directory for --files mode',
+                        type: 'string'
+                    },
+                    files: {
+                        description: 'Force the on-disk agents store',
+                        type: 'boolean'
+                    },
+                    gateway: {
+                        description: 'Force the live gateway',
+                        type: 'boolean'
+                    },
+                    sessionId: {
+                        description: 'Optional session id to scope the control operation',
+                        type: 'string'
+                    },
+                    target: {
+                        description: 'Bot or group name or id',
+                        type: 'string'
+                    }
+                },
+                required: [
+                    'target'
+                ],
+                type: 'object'
+            },
+            positionals: [
+                'target'
+            ]
+        };
+        const inputSchema = _core_session_control_routes_js__rspack_import_1.$G;
+        const resultSchema = _core_session_control_routes_js__rspack_import_1.EK;
+        async function rollback({ input, signal }) {
+            const { text, value } = await (0, _core_session_control_routes_js__rspack_import_1.Nn)('rollback', input, signal);
+            return (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_2.g.Result, {
+                value: value,
+                children: (0, react_jsx_runtime__rspack_import_0.jsx)(_agent_bundle_runtime__rspack_import_2.g.Text, {
+                    children: text
+                })
+            });
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            "default": ()=>rollback
         }, {
             config: config,
             inputSchema: inputSchema,
@@ -16145,6 +16325,84 @@ var __webpack_modules__ = {
             v1: respondSchema,
             xD: bridgeStartSchema,
             zK: routeFields
+        });
+    },
+    "./src/core/session-control-routes.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
+        var zod__rspack_import_3 = __webpack_require__("./node_modules/zod/v4/classic/schemas.js");
+        var _cli_shared_js__rspack_import_0 = __webpack_require__("./src/cli/_shared.ts");
+        var _codex_contract_js__rspack_import_1 = __webpack_require__("./src/core/codex/contract.js");
+        var _gbot_js__rspack_import_2 = __webpack_require__("./src/gbot.ts");
+        const sessionControlInputSchema = _cli_shared_js__rspack_import_0.lK.extend({
+            sessionId: zod__rspack_import_3.YjP().trim().min(1).max(256).optional(),
+            target: zod__rspack_import_3.YjP().min(1)
+        }).strict();
+        const sessionControlSuccessSchema = zod__rspack_import_3.Ikc({
+            action: zod__rspack_import_3.k5n([
+                'interrupt',
+                'fresh',
+                'rollback'
+            ]),
+            exitCode: zod__rspack_import_3.euz(0),
+            hadActiveRun: zod__rspack_import_3.zMY().optional(),
+            ok: zod__rspack_import_3.euz(true),
+            route: zod__rspack_import_3.k5n([
+                'box',
+                'server'
+            ]),
+            sessionId: zod__rspack_import_3.YjP().optional(),
+            target: _gbot_js__rspack_import_2.tX
+        }).strict();
+        const sessionControlResultSchema = zod__rspack_import_3.KCZ([
+            sessionControlSuccessSchema,
+            _cli_shared_js__rspack_import_0.R9
+        ]);
+        async function runSessionControlCli(action, input, signal) {
+            try {
+                const backend = await (0, _cli_shared_js__rspack_import_0.FS)(input, {
+                    requiresGateway: true
+                });
+                const opts = {
+                    ...input.sessionId ? {
+                        sessionId: input.sessionId
+                    } : {},
+                    signal
+                };
+                const raw = action === 'interrupt' ? await backend.interrupt(input.target, opts) : action === 'fresh' ? await backend.fresh(input.target, opts) : await backend.rollback(input.target, opts);
+                const target = (0, _gbot_js__rspack_import_2.rW)(raw.target);
+                const route = raw.route === 'server' ? 'server' : 'box';
+                const hadActiveRun = action === 'interrupt' ? Boolean(raw.hadActiveRun) : undefined;
+                const value = {
+                    action,
+                    exitCode: 0,
+                    ...hadActiveRun !== undefined ? {
+                        hadActiveRun
+                    } : {},
+                    ok: true,
+                    route,
+                    ...raw.sessionId ? {
+                        sessionId: raw.sessionId
+                    } : {},
+                    target
+                };
+                const verb = action === 'interrupt' ? hadActiveRun ? 'Interrupted active run on' : 'No active run to interrupt on' : action === 'fresh' ? 'Started fresh conversation on' : 'Rolled back conversation on';
+                const text = `${verb} ${target.kind} ${target.name} (${target.id}) via ${route}${raw.sessionId ? ` [session ${raw.sessionId}]` : ''}.`;
+                return {
+                    text,
+                    value
+                };
+            } catch (error) {
+                const value = (0, _codex_contract_js__rspack_import_1.DG)(error);
+                return {
+                    text: value.error,
+                    value
+                };
+            }
+        }
+        __webpack_require__.d(__webpack_exports__, {
+            Nn: ()=>runSessionControlCli
+        }, {
+            $G: sessionControlInputSchema,
+            EK: sessionControlResultSchema
         });
     },
     "./src/core/wait-routes.ts" (__unused_rspack_module, __webpack_exports__, __webpack_require__) {
@@ -29702,8 +29960,11 @@ var __webpack_modules__ = {
                 return {
                     kind,
                     session,
-                    list: ()=>_gateway_js__rspack_import_1.vc(session),
-                    resolve: (ref)=>_gateway_js__rspack_import_1.qE(session, ref),
+                    list: (options)=>_gateway_js__rspack_import_1.vc(session, {
+                            fallbackToBackend: true,
+                            ...options
+                        }),
+                    resolve: (ref, options)=>_gateway_js__rspack_import_1.qE(session, ref, options),
                     createAgent: (input)=>_gateway_js__rspack_import_1.Sn(session, input),
                     updateAgent: (ref, patch)=>_gateway_js__rspack_import_1.x4(session, ref, patch),
                     deleteAgent: (ref)=>_gateway_js__rspack_import_1.RB(session, ref),
@@ -29715,6 +29976,9 @@ var __webpack_modules__ = {
                     transcript: (ref, limit, options)=>_gateway_js__rspack_import_1.bA(session, ref, limit, options),
                     thread: (ref, rootId, options)=>_gateway_js__rspack_import_1.fG(session, ref, rootId, options),
                     wait: (ref, options)=>_gateway_js__rspack_import_1.Lb(session, ref, options),
+                    interrupt: (ref, options)=>_gateway_js__rspack_import_1.IS(session, ref, options),
+                    fresh: (ref, options)=>_gateway_js__rspack_import_1.mV(session, ref, options),
+                    rollback: (ref, options)=>_gateway_js__rspack_import_1.il(session, ref, options),
                     skills: ()=>_gateway_js__rspack_import_1.bG(session),
                     addSkill: (markdown)=>_gateway_js__rspack_import_1.L5(session, markdown),
                     removeSkill: (skillRef)=>_gateway_js__rspack_import_1.uX(session, skillRef)
@@ -29744,6 +30008,15 @@ var __webpack_modules__ = {
                 },
                 wait: async ()=>{
                     throw new _store_js__rspack_import_0.AD("wait requires the live gateway");
+                },
+                interrupt: async ()=>{
+                    throw new _store_js__rspack_import_0.AD("interrupt requires the live gateway");
+                },
+                fresh: async ()=>{
+                    throw new _store_js__rspack_import_0.AD("fresh requires the live gateway");
+                },
+                rollback: async ()=>{
+                    throw new _store_js__rspack_import_0.AD("rollback requires the live gateway");
                 },
                 skills: async ()=>{
                     throw new _store_js__rspack_import_0.AD("skills requires the live gateway");
@@ -30823,11 +31096,71 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function unwrapOne(data) {
             return asRecord(data.agent || data);
         }
-        async function listAgents(session, { signal } = {}) {
-            const data = await gatewayCall(session, "listAgents", {}, {
+        function asServerAgentRecord(agent) {
+            if (!agent) return null;
+            const id = agent.agentId || agent.agent_id || agent.id;
+            const memberIds = agent.memberAgentIds || agent.member_agent_ids || agent.memberIds || [];
+            const harness = typeof agent.harness === "string" && agent.harness ? agent.harness : undefined;
+            const rawKind = agent.kind;
+            const isRoom = rawKind === 2 || rawKind === "2" || rawKind === "ROOM" || rawKind === "GROK_BOT_AGENT_KIND_ROOM";
+            const isAgent = rawKind === 1 || rawKind === "1" || rawKind === "AGENT" || rawKind === "GROK_BOT_AGENT_KIND_AGENT";
+            return {
+                id,
+                name: agent.name || "",
+                title: agent.title || "",
+                description: agent.description || "",
+                avatarShape: agent.avatarShape || agent.avatar_shape || "",
+                avatarColor: agent.avatarColor || agent.avatar_color || "",
+                ...harness !== undefined ? {
+                    harness
+                } : {},
+                isGroup: isRoom || !isAgent && Array.isArray(memberIds) && memberIds.length > 0,
+                memberIds: Array.isArray(memberIds) ? memberIds : []
+            };
+        }
+        const BACKEND_FALLBACK_REASONS = new Set([
+            "gateway-hibernated",
+            "gateway-not-found",
+            "gateway-unavailable"
+        ]);
+        async function listServerAgents(session, { signal, appSessionOptions } = {}) {
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            if (!creds) {
+                throw new GatewayError("Backend credentials unavailable for ListGrokBotAgents.", {
+                    method: "ListGrokBotAgents",
+                    reason: "auth-failed",
+                    hint: "Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN."
+                });
+            }
+            const data = await backendCall(creds, "ListGrokBotAgents", {
+                includeTeamAgents: true
+            }, {
                 signal
             });
-            return unwrapList(data).map(asRecord).filter((r)=>r && r.id);
+            return unwrapList(data).map(asServerAgentRecord).filter((r)=>r && r.id);
+        }
+        async function listAgents(session, { signal, appSessionOptions, fallbackToBackend = false } = {}) {
+            try {
+                const data = await gatewayCall(session, "listAgents", {}, {
+                    signal
+                });
+                return unwrapList(data).map(asRecord).filter((r)=>r && r.id);
+            } catch (error) {
+                if (fallbackToBackend && error instanceof GatewayError && BACKEND_FALLBACK_REASONS.has(error.reason)) {
+                    const creds = resolveBackendCredentials(session, {
+                        appSessionOptions
+                    });
+                    if (creds) {
+                        return listServerAgents(session, {
+                            signal,
+                            appSessionOptions
+                        });
+                    }
+                }
+                throw error;
+            }
         }
         function resolveFromList(records, ref) {
             const needle = String(ref).trim().toLowerCase();
@@ -30846,9 +31179,11 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 hint: "Multiple targets match; pass the exact id from `gbot bots list` or `gbot groups list`."
             });
         }
-        async function resolveRef(session, ref, { signal } = {}) {
+        async function resolveRef(session, ref, { signal, appSessionOptions, fallbackToBackend = false } = {}) {
             return resolveFromList(await listAgents(session, {
-                signal
+                signal,
+                appSessionOptions,
+                fallbackToBackend
             }), ref);
         }
         async function createAgent(session, input) {
@@ -30862,36 +31197,99 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             });
             return unwrapOne(data);
         }
-        async function updateAgent(session, ref, patch = {}) {
-            const rec = await resolveRef(session, ref);
+        async function updateAgent(session, ref, patch = {}, extra = {}) {
+            const hasProfilePatch = patch.name !== undefined || patch.description !== undefined || patch.title !== undefined || patch.avatarShape !== undefined || patch.avatarColor !== undefined;
+            const hasClientStatePatch = patch.notifyOnAgentUpdates !== undefined || patch.hiddenFromSidebar !== undefined;
+            const rec = await resolveRef(session, ref, {
+                signal: extra.signal,
+                appSessionOptions: extra.appSessionOptions,
+                fallbackToBackend: !hasProfilePatch && hasClientStatePatch
+            });
             if (patch.name !== undefined && !String(patch.name).trim()) {
                 throw new GatewayError("Name cannot be blank.");
             }
-            const profile = {
-                name: patch.name !== undefined ? String(patch.name).trim() : rec.name,
-                description: patch.description !== undefined ? String(patch.description) : rec.description
-            };
-            if (patch.title !== undefined) profile.title = String(patch.title);
-            if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, _store_js__rspack_import_3.Jb);
-            if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, _store_js__rspack_import_3.T7);
-            await gatewayCall(session, "updateAgent", {
-                id: rec.id,
-                profile
-            });
-            if (patch.notifyOnAgentUpdates !== undefined) {
-                await gatewayCall(session, "setAgentNotifyOnUpdates", {
+            if (hasProfilePatch || !hasClientStatePatch) {
+                const profile = {
+                    name: patch.name !== undefined ? String(patch.name).trim() : rec.name,
+                    description: patch.description !== undefined ? String(patch.description) : rec.description
+                };
+                if (patch.title !== undefined) profile.title = String(patch.title);
+                if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, _store_js__rspack_import_3.Jb);
+                if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, _store_js__rspack_import_3.T7);
+                await gatewayCall(session, "updateAgent", {
                     id: rec.id,
-                    isEnabled: Boolean(patch.notifyOnAgentUpdates)
+                    profile
+                }, {
+                    signal: extra.signal
                 });
             }
-            if (patch.hiddenFromSidebar !== undefined) {
-                await gatewayCall(session, "setAgentHiddenFromSidebar", {
-                    id: rec.id,
-                    isHidden: Boolean(patch.hiddenFromSidebar)
+            let usedServerClientState = false;
+            if (hasClientStatePatch) {
+                const clientStatePayload = {
+                    agentId: rec.id,
+                    ...patch.notifyOnAgentUpdates !== undefined ? {
+                        notifyOnUpdatesEnabled: Boolean(patch.notifyOnAgentUpdates)
+                    } : {},
+                    ...patch.hiddenFromSidebar !== undefined ? {
+                        hiddenFromSidebar: Boolean(patch.hiddenFromSidebar)
+                    } : {}
+                };
+                const creds = resolveBackendCredentials(session, {
+                    appSessionOptions: extra.appSessionOptions
                 });
+                if (rec.harness === "temporal" && creds) {
+                    await backendCall(creds, "SetGrokBotAgentClientState", clientStatePayload, {
+                        signal: extra.signal
+                    });
+                    usedServerClientState = true;
+                } else {
+                    try {
+                        if (patch.notifyOnAgentUpdates !== undefined) {
+                            await gatewayCall(session, "setAgentNotifyOnUpdates", {
+                                id: rec.id,
+                                isEnabled: Boolean(patch.notifyOnAgentUpdates)
+                            }, {
+                                signal: extra.signal
+                            });
+                        }
+                        if (patch.hiddenFromSidebar !== undefined) {
+                            await gatewayCall(session, "setAgentHiddenFromSidebar", {
+                                id: rec.id,
+                                isHidden: Boolean(patch.hiddenFromSidebar)
+                            }, {
+                                signal: extra.signal
+                            });
+                        }
+                    } catch (boxErr) {
+                        if (isServerBotBoxRejection(boxErr) && creds) {
+                            await backendCall(creds, "SetGrokBotAgentClientState", clientStatePayload, {
+                                signal: extra.signal
+                            });
+                            usedServerClientState = true;
+                        } else {
+                            throw boxErr;
+                        }
+                    }
+                }
             }
-            const fresh = (await listAgents(session)).find((r)=>r.id === rec.id);
-            return fresh || rec;
+            const fresh = (await listAgents(session, {
+                signal: extra.signal,
+                appSessionOptions: extra.appSessionOptions,
+                fallbackToBackend: usedServerClientState
+            })).find((r)=>r.id === rec.id);
+            const merged = fresh || rec;
+            if (usedServerClientState) {
+                return {
+                    ...merged,
+                    ...patch.notifyOnAgentUpdates !== undefined ? {
+                        notifyOnAgentUpdates: Boolean(patch.notifyOnAgentUpdates)
+                    } : {},
+                    ...patch.hiddenFromSidebar !== undefined ? {
+                        hiddenFromSidebar: Boolean(patch.hiddenFromSidebar)
+                    } : {}
+                };
+            }
+            return merged;
         }
         async function deleteAgent(session, ref) {
             const rec = await resolveRef(session, ref);
@@ -31240,35 +31638,64 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return null;
         }
-        async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+        function isServerBotBoxRejection(error) {
+            return error instanceof GatewayError && error.status === 409 && error.reason === "server-bot-unsupported";
+        }
+        function assertNoServerRefusal(body, method) {
+            if (!body || typeof body !== "object" || !body.refusal || typeof body.refusal !== "object") return;
+            const refusal = body.refusal;
+            const failureCode = pick(refusal, "failureCode", "failure_code");
+            const refusalMessage = pick(refusal, "message") || failureCode || "refused";
+            const err = new GatewayError(`${method} refused: ${(0, _url_policy_js__rspack_import_4.fp)(String(refusalMessage).slice(0, 300))}`, {
+                method,
+                code: failureCode ? String(failureCode) : undefined,
+                reason: "server-request-refused",
+                hint: "The backend refused the request (not applied; inspect the refusal detail before retrying)."
+            });
+            err.delivery = "rejected";
+            throw err;
+        }
+        async function backendCall(credentials, method, payload = {}, { signal, timeZone, preserveDeadlineOnAbort = false } = {}) {
             assertGatewayActive(signal);
             const url = (0, _url_policy_js__rspack_import_4.Re)(backendBase(), {
                 kind: "backend"
-            }) + "/aiserver.v1.GrokBotService/GetGrokBotSendStatus";
-            const res = await fetch(url, {
+            }) + "/aiserver.v1.GrokBotService/" + method;
+            const options = {
                 method: "POST",
                 redirect: "error",
-                signal: gatewayDeadline(signal),
+                signal: gatewayDeadline(preserveDeadlineOnAbort ? undefined : signal),
                 headers: (0, _headers_js__rspack_import_1.iy)(credentials.accessToken, {
                     teamId: credentials.teamId,
                     appSessionOptions: credentials.appSessionOptions,
+                    ...timeZone !== undefined ? {
+                        timeZone
+                    } : {},
                     requestId: (0, node_crypto__rspack_import_0.randomUUID)()
                 }),
-                body: JSON.stringify({
-                    agentId,
-                    messageId
-                })
-            });
+                body: JSON.stringify(payload)
+            };
+            assertGatewayActive(signal);
+            const res = await fetch(url, options);
             const body = await readJson(res);
             if (!res.ok) {
                 const detail = body.message || body.error || body.raw || res.statusText;
-                const classified = classifyHttpFailure("GetGrokBotSendStatus", res.status, res.headers, detail);
-                throw new GatewayError("GetGrokBotSendStatus failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)), {
+                const classified = classifyHttpFailure(method, res.status, res.headers, detail);
+                const suffix = classified.hint ? ` — ${classified.hint}` : "";
+                throw new GatewayError(method + " failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)) + suffix, {
                     status: res.status,
-                    method: "GetGrokBotSendStatus",
+                    method,
                     ...classified
                 });
             }
+            return body;
+        }
+        async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+            const body = await backendCall(credentials, "GetGrokBotSendStatus", {
+                agentId,
+                messageId
+            }, {
+                signal
+            });
             const echoEntryId = pick(body, "echoEntryId", "echo_entry_id");
             const rejectionCode = pick(body, "rejectionCode", "rejection_code");
             return {
@@ -31282,10 +31709,6 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
         }
         async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce, replyToId }, { signal } = {}) {
-            assertGatewayActive(signal);
-            const url = (0, _url_policy_js__rspack_import_4.Re)(backendBase(), {
-                kind: "backend"
-            }) + "/aiserver.v1.GrokBotService/SendGrokBotUserMessage";
             const payload = {
                 agentId,
                 messageId: clientNonce,
@@ -31296,31 +31719,11 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 sendSource: 1
             };
             if (replyToId) payload.replyToId = replyToId;
-            const options = {
-                method: "POST",
-                redirect: "error",
-                signal: gatewayDeadline(undefined),
-                headers: (0, _headers_js__rspack_import_1.iy)(credentials.accessToken, {
-                    teamId: credentials.teamId,
-                    appSessionOptions: credentials.appSessionOptions,
-                    timeZone: detectDeviceTimeZone(),
-                    requestId: (0, node_crypto__rspack_import_0.randomUUID)()
-                }),
-                body: JSON.stringify(payload)
-            };
-            assertGatewayActive(signal);
-            const res = await fetch(url, options);
-            const body = await readJson(res);
-            if (!res.ok) {
-                const detail = body.message || body.error || body.raw || res.statusText;
-                const classified = classifyHttpFailure("SendGrokBotUserMessage", res.status, res.headers, detail);
-                const suffix = classified.hint ? ` — ${classified.hint}` : "";
-                throw new GatewayError("SendGrokBotUserMessage failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)) + suffix, {
-                    status: res.status,
-                    method: "SendGrokBotUserMessage",
-                    ...classified
-                });
-            }
+            const body = await backendCall(credentials, "SendGrokBotUserMessage", payload, {
+                signal,
+                timeZone: detectDeviceTimeZone(),
+                preserveDeadlineOnAbort: true
+            });
             const delivery = normalizeUserMessageDelivery(body.delivery);
             if (delivery === "REFUSED") {
                 const refusal = body.refusal && typeof body.refusal === "object" ? body.refusal : {};
@@ -31916,10 +32319,11 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 await sleepWithSignal(Math.min(boundedIntervalMs, remaining), signal);
             }
         }
-        async function listGrokApprovals(session, ref) {
-            const { target, transcript } = await getTranscriptTail(session, ref, 200);
+        async function readGrokApprovals(session, ref, options = {}) {
+            const { target, transcript } = await getTranscriptTail(session, ref, 200, options);
             if (!Array.isArray(transcript?.entries) || transcript.entries.length > 200) throw new GatewayError("Invalid approval transcript coverage");
             return {
+                record: target,
                 target: {
                     id: target.id,
                     name: target.name
@@ -31928,29 +32332,198 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 coverage: "Latest 200 transcript entries only; older requests require the owning Grok UI."
             };
         }
-        async function respondGrokApproval(session, ref, input) {
+        async function listGrokApprovals(session, ref, options = {}) {
+            const { target, approvals, coverage } = await readGrokApprovals(session, ref, options);
+            return {
+                target,
+                approvals,
+                coverage
+            };
+        }
+        async function respondGrokApproval(session, ref, input, extra = {}) {
             const { entryId, requestId, decision } = _grok_approvals_js__rspack_import_5.T5.parse({
                 ...input,
                 target: ref
             });
-            const { target, approvals } = await listGrokApprovals(session, ref);
+            const { record, target, approvals } = await readGrokApprovals(session, ref, {
+                signal: extra.signal
+            });
             const matches = approvals.filter((card)=>card.entryId === entryId && card.requestId === requestId);
             if (matches.length !== 1) throw new GatewayError("Stale, foreign or unsupported Grok approval; refresh pending requests or use the owning Grok UI");
             const approval = matches[0];
             if (decision === "accept" && approval.truncated) throw new GatewayError("Approval details are truncated; acceptance requires the owning Grok UI");
             const local = approval.type === "local-tool-permission";
-            await gatewayCall(session, local ? "resolveLocalToolPermission" : "resolveAutoReviewApproval", {
-                agentId: target.id,
-                entryId,
-                requestId,
-                resolution: local ? decision === "accept" ? "allow-once" : "deny" : decision === "accept" ? "approved" : "denied"
+            const resolveViaServer = async (creds)=>{
+                if (local) {
+                    const body = await backendCall(creds, "ResolveGrokBotLocalToolPermission", {
+                        agentId: target.id,
+                        entryId,
+                        requestId,
+                        resolution: decision === "accept" ? 1 : 2
+                    }, {
+                        signal: extra.signal
+                    });
+                    assertNoServerRefusal(body, "ResolveGrokBotLocalToolPermission");
+                } else {
+                    await backendCall(creds, "ResolveGrokBotAutoReviewApproval", {
+                        agentId: target.id,
+                        requestId,
+                        resolution: decision === "accept" ? 1 : 2,
+                        approvalPlatform: "desktop"
+                    }, {
+                        signal: extra.signal
+                    });
+                }
+            };
+            let usedServerRoute = false;
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions: extra.appSessionOptions
             });
+            if (record.harness === "temporal" && creds) {
+                await resolveViaServer(creds);
+                usedServerRoute = true;
+            } else {
+                try {
+                    await gatewayCall(session, local ? "resolveLocalToolPermission" : "resolveAutoReviewApproval", {
+                        agentId: target.id,
+                        entryId,
+                        requestId,
+                        resolution: local ? decision === "accept" ? "allow-once" : "deny" : decision === "accept" ? "approved" : "denied"
+                    }, {
+                        signal: extra.signal
+                    });
+                } catch (boxErr) {
+                    if (isServerBotBoxRejection(boxErr) && creds) {
+                        await resolveViaServer(creds);
+                        usedServerRoute = true;
+                    } else {
+                        throw boxErr;
+                    }
+                }
+            }
             return {
                 target,
                 entryId,
                 requestId,
                 decision,
-                delivery: "accepted"
+                delivery: "accepted",
+                ...usedServerRoute ? {
+                    route: "server"
+                } : {}
+            };
+        }
+        async function runSessionControl(session, ref, { boxMethod, serverMethod, buildServerPayload, sessionId, signal, appSessionOptions }) {
+            assertGatewayActive(signal);
+            const rec = await resolveRef(session, ref, {
+                signal,
+                appSessionOptions,
+                fallbackToBackend: true
+            });
+            const normalizedSessionId = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+            const boxPayload = {
+                id: rec.id,
+                ...normalizedSessionId ? {
+                    sessionId: normalizedSessionId
+                } : {}
+            };
+            const serverPayload = buildServerPayload(rec.id, normalizedSessionId);
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            let route = "box";
+            let data;
+            if (rec.harness === "temporal" && creds) {
+                route = "server";
+                data = await backendCall(creds, serverMethod, serverPayload, {
+                    signal
+                });
+            } else {
+                try {
+                    data = await gatewayCall(session, boxMethod, boxPayload, {
+                        signal
+                    });
+                } catch (boxErr) {
+                    if (isServerBotBoxRejection(boxErr) && creds) {
+                        route = "server";
+                        data = await backendCall(creds, serverMethod, serverPayload, {
+                            signal
+                        });
+                    } else {
+                        throw boxErr;
+                    }
+                }
+            }
+            return {
+                target: rec,
+                route,
+                data: data && typeof data === "object" ? data : {},
+                ...normalizedSessionId ? {
+                    sessionId: normalizedSessionId
+                } : {}
+            };
+        }
+        async function interruptAgentRun(session, ref, options = {}) {
+            const out = await runSessionControl(session, ref, {
+                boxMethod: "interruptAgentRun",
+                serverMethod: "InterruptGrokBotAgentRun",
+                buildServerPayload: (agentId, sessionId)=>({
+                        agentId,
+                        reason: "user_interrupt",
+                        ...sessionId ? {
+                            sessionId
+                        } : {}
+                    }),
+                ...options
+            });
+            return {
+                target: out.target,
+                route: out.route,
+                hadActiveRun: Boolean(out.data.hadActiveRun ?? out.data.had_active_run ?? false),
+                ...out.sessionId ? {
+                    sessionId: out.sessionId
+                } : {}
+            };
+        }
+        async function startFreshConversation(session, ref, options = {}) {
+            const out = await runSessionControl(session, ref, {
+                boxMethod: "startFreshConversation",
+                serverMethod: "StartFreshGrokBotConversation",
+                buildServerPayload: (agentId, sessionId)=>({
+                        agentId,
+                        ...sessionId ? {
+                            sessionId
+                        } : {}
+                    }),
+                ...options
+            });
+            return {
+                target: out.target,
+                route: out.route,
+                ok: true,
+                ...out.sessionId ? {
+                    sessionId: out.sessionId
+                } : {}
+            };
+        }
+        async function rollBackConversation(session, ref, options = {}) {
+            const out = await runSessionControl(session, ref, {
+                boxMethod: "rollBackConversation",
+                serverMethod: "RollBackGrokBotConversation",
+                buildServerPayload: (agentId, sessionId)=>({
+                        agentId,
+                        ...sessionId ? {
+                            sessionId
+                        } : {}
+                    }),
+                ...options
+            });
+            return {
+                target: out.target,
+                route: out.route,
+                ok: true,
+                ...out.sessionId ? {
+                    sessionId: out.sessionId
+                } : {}
             };
         }
         const PROBE_TIMEOUT_MS = 10000;
@@ -32087,6 +32660,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         __webpack_require__.d(__webpack_exports__, {
             A0: ()=>removeGroupMember,
             B6: ()=>probeGateway,
+            IS: ()=>interruptAgentRun,
             L5: ()=>addSkill,
             LV: ()=>sendPrompt,
             Lb: ()=>waitForReply1,
@@ -32099,6 +32673,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             bA: ()=>getTranscriptTail,
             bG: ()=>listSkills,
             fG: ()=>getThread,
+            il: ()=>rollBackConversation,
+            mV: ()=>startFreshConversation,
             nF: ()=>hasGatewayAuth,
             qE: ()=>resolveRef,
             uX: ()=>removeSkill,
@@ -33233,9 +33809,9 @@ function __webpack_require__(moduleId) {
 var __webpack_exports__ = {};
 var node_worker_threads__rspack_import_0 = __webpack_require__("node:worker_threads");
 var react__rspack_import_1 = __webpack_require__("./node_modules/react/react.react-server.js");
-var _agent_bundle_runtime_flight_server__rspack_import_49 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/flight/server.js");
-var _agent_bundle_runtime__rspack_import_47 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/49.js");
-var _agent_bundle_runtime__rspack_import_48 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
+var _agent_bundle_runtime_flight_server__rspack_import_52 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/flight/server.js");
+var _agent_bundle_runtime__rspack_import_50 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/49.js");
+var _agent_bundle_runtime__rspack_import_51 = __webpack_require__("./node_modules/@agent-bundle/runtime/dist/736.js");
 var node_url__rspack_import_2 = __webpack_require__("node:url");
 var _src_cli_approvals_list_tsx__rspack_import_3 = __webpack_require__("./src/cli/approvals/list.tsx");
 var _src_cli_approvals_respond_tsx__rspack_import_4 = __webpack_require__("./src/cli/approvals/respond.tsx");
@@ -33265,22 +33841,25 @@ var _src_cli_codex_status_tsx__rspack_import_27 = __webpack_require__("./src/cli
 var _src_cli_codex_wait_tsx__rspack_import_28 = __webpack_require__("./src/cli/codex/wait.tsx");
 var _src_cli_codex_watch_tsx__rspack_import_29 = __webpack_require__("./src/cli/codex/watch.tsx");
 var _src_cli_doctor_tsx__rspack_import_30 = __webpack_require__("./src/cli/doctor.tsx");
-var _src_cli_groups_add_tsx__rspack_import_31 = __webpack_require__("./src/cli/groups/add.tsx");
-var _src_cli_groups_create_tsx__rspack_import_32 = __webpack_require__("./src/cli/groups/create.tsx");
-var _src_cli_groups_delete_tsx__rspack_import_33 = __webpack_require__("./src/cli/groups/delete.tsx");
-var _src_cli_groups_get_tsx__rspack_import_34 = __webpack_require__("./src/cli/groups/get.tsx");
-var _src_cli_groups_list_tsx__rspack_import_35 = __webpack_require__("./src/cli/groups/list.tsx");
-var _src_cli_groups_members_tsx__rspack_import_36 = __webpack_require__("./src/cli/groups/members.tsx");
-var _src_cli_groups_remove_tsx__rspack_import_37 = __webpack_require__("./src/cli/groups/remove.tsx");
-var _src_cli_groups_set_tsx__rspack_import_38 = __webpack_require__("./src/cli/groups/set.tsx");
-var _src_cli_groups_update_tsx__rspack_import_39 = __webpack_require__("./src/cli/groups/update.tsx");
-var _src_cli_history_tsx__rspack_import_40 = __webpack_require__("./src/cli/history.tsx");
-var _src_cli_send_tsx__rspack_import_41 = __webpack_require__("./src/cli/send.tsx");
-var _src_cli_skills_add_tsx__rspack_import_42 = __webpack_require__("./src/cli/skills/add.tsx");
-var _src_cli_skills_list_tsx__rspack_import_43 = __webpack_require__("./src/cli/skills/list.tsx");
-var _src_cli_skills_remove_tsx__rspack_import_44 = __webpack_require__("./src/cli/skills/remove.tsx");
-var _src_cli_thread_tsx__rspack_import_45 = __webpack_require__("./src/cli/thread.tsx");
-var _src_cli_wait_tsx__rspack_import_46 = __webpack_require__("./src/cli/wait.tsx");
+var _src_cli_fresh_tsx__rspack_import_31 = __webpack_require__("./src/cli/fresh.tsx");
+var _src_cli_groups_add_tsx__rspack_import_32 = __webpack_require__("./src/cli/groups/add.tsx");
+var _src_cli_groups_create_tsx__rspack_import_33 = __webpack_require__("./src/cli/groups/create.tsx");
+var _src_cli_groups_delete_tsx__rspack_import_34 = __webpack_require__("./src/cli/groups/delete.tsx");
+var _src_cli_groups_get_tsx__rspack_import_35 = __webpack_require__("./src/cli/groups/get.tsx");
+var _src_cli_groups_list_tsx__rspack_import_36 = __webpack_require__("./src/cli/groups/list.tsx");
+var _src_cli_groups_members_tsx__rspack_import_37 = __webpack_require__("./src/cli/groups/members.tsx");
+var _src_cli_groups_remove_tsx__rspack_import_38 = __webpack_require__("./src/cli/groups/remove.tsx");
+var _src_cli_groups_set_tsx__rspack_import_39 = __webpack_require__("./src/cli/groups/set.tsx");
+var _src_cli_groups_update_tsx__rspack_import_40 = __webpack_require__("./src/cli/groups/update.tsx");
+var _src_cli_history_tsx__rspack_import_41 = __webpack_require__("./src/cli/history.tsx");
+var _src_cli_interrupt_tsx__rspack_import_42 = __webpack_require__("./src/cli/interrupt.tsx");
+var _src_cli_rollback_tsx__rspack_import_43 = __webpack_require__("./src/cli/rollback.tsx");
+var _src_cli_send_tsx__rspack_import_44 = __webpack_require__("./src/cli/send.tsx");
+var _src_cli_skills_add_tsx__rspack_import_45 = __webpack_require__("./src/cli/skills/add.tsx");
+var _src_cli_skills_list_tsx__rspack_import_46 = __webpack_require__("./src/cli/skills/list.tsx");
+var _src_cli_skills_remove_tsx__rspack_import_47 = __webpack_require__("./src/cli/skills/remove.tsx");
+var _src_cli_thread_tsx__rspack_import_48 = __webpack_require__("./src/cli/thread.tsx");
+var _src_cli_wait_tsx__rspack_import_49 = __webpack_require__("./src/cli/wait.tsx");
 const route0 = Object.assign({}, Reflect.get(_src_cli_approvals_list_tsx__rspack_import_3, 'default'), _src_cli_approvals_list_tsx__rspack_import_3);
 const route1 = Object.assign({}, Reflect.get(_src_cli_approvals_respond_tsx__rspack_import_4, 'default'), _src_cli_approvals_respond_tsx__rspack_import_4);
 const route2 = Object.assign({}, Reflect.get(_src_cli_bots_create_tsx__rspack_import_5, 'default'), _src_cli_bots_create_tsx__rspack_import_5);
@@ -33309,23 +33888,26 @@ const route24 = Object.assign({}, Reflect.get(_src_cli_codex_status_tsx__rspack_
 const route25 = Object.assign({}, Reflect.get(_src_cli_codex_wait_tsx__rspack_import_28, 'default'), _src_cli_codex_wait_tsx__rspack_import_28);
 const route26 = Object.assign({}, Reflect.get(_src_cli_codex_watch_tsx__rspack_import_29, 'default'), _src_cli_codex_watch_tsx__rspack_import_29);
 const route27 = Object.assign({}, Reflect.get(_src_cli_doctor_tsx__rspack_import_30, 'default'), _src_cli_doctor_tsx__rspack_import_30);
-const route28 = Object.assign({}, Reflect.get(_src_cli_groups_add_tsx__rspack_import_31, 'default'), _src_cli_groups_add_tsx__rspack_import_31);
-const route29 = Object.assign({}, Reflect.get(_src_cli_groups_create_tsx__rspack_import_32, 'default'), _src_cli_groups_create_tsx__rspack_import_32);
-const route30 = Object.assign({}, Reflect.get(_src_cli_groups_delete_tsx__rspack_import_33, 'default'), _src_cli_groups_delete_tsx__rspack_import_33);
-const route31 = Object.assign({}, Reflect.get(_src_cli_groups_get_tsx__rspack_import_34, 'default'), _src_cli_groups_get_tsx__rspack_import_34);
-const route32 = Object.assign({}, Reflect.get(_src_cli_groups_list_tsx__rspack_import_35, 'default'), _src_cli_groups_list_tsx__rspack_import_35);
-const route33 = Object.assign({}, Reflect.get(_src_cli_groups_members_tsx__rspack_import_36, 'default'), _src_cli_groups_members_tsx__rspack_import_36);
-const route34 = Object.assign({}, Reflect.get(_src_cli_groups_remove_tsx__rspack_import_37, 'default'), _src_cli_groups_remove_tsx__rspack_import_37);
-const route35 = Object.assign({}, Reflect.get(_src_cli_groups_set_tsx__rspack_import_38, 'default'), _src_cli_groups_set_tsx__rspack_import_38);
-const route36 = Object.assign({}, Reflect.get(_src_cli_groups_update_tsx__rspack_import_39, 'default'), _src_cli_groups_update_tsx__rspack_import_39);
-const route37 = Object.assign({}, Reflect.get(_src_cli_history_tsx__rspack_import_40, 'default'), _src_cli_history_tsx__rspack_import_40);
-const route38 = Object.assign({}, Reflect.get(_src_cli_send_tsx__rspack_import_41, 'default'), _src_cli_send_tsx__rspack_import_41);
-const route39 = Object.assign({}, Reflect.get(_src_cli_skills_add_tsx__rspack_import_42, 'default'), _src_cli_skills_add_tsx__rspack_import_42);
-const route40 = Object.assign({}, Reflect.get(_src_cli_skills_list_tsx__rspack_import_43, 'default'), _src_cli_skills_list_tsx__rspack_import_43);
-const route41 = Object.assign({}, Reflect.get(_src_cli_skills_remove_tsx__rspack_import_44, 'default'), _src_cli_skills_remove_tsx__rspack_import_44);
-const route42 = Object.assign({}, Reflect.get(_src_cli_thread_tsx__rspack_import_45, 'default'), _src_cli_thread_tsx__rspack_import_45);
-const route43 = Object.assign({}, Reflect.get(_src_cli_wait_tsx__rspack_import_46, 'default'), _src_cli_wait_tsx__rspack_import_46);
-const pluginRoot = (0, _agent_bundle_runtime__rspack_import_47.E7)({
+const route28 = Object.assign({}, Reflect.get(_src_cli_fresh_tsx__rspack_import_31, 'default'), _src_cli_fresh_tsx__rspack_import_31);
+const route29 = Object.assign({}, Reflect.get(_src_cli_groups_add_tsx__rspack_import_32, 'default'), _src_cli_groups_add_tsx__rspack_import_32);
+const route30 = Object.assign({}, Reflect.get(_src_cli_groups_create_tsx__rspack_import_33, 'default'), _src_cli_groups_create_tsx__rspack_import_33);
+const route31 = Object.assign({}, Reflect.get(_src_cli_groups_delete_tsx__rspack_import_34, 'default'), _src_cli_groups_delete_tsx__rspack_import_34);
+const route32 = Object.assign({}, Reflect.get(_src_cli_groups_get_tsx__rspack_import_35, 'default'), _src_cli_groups_get_tsx__rspack_import_35);
+const route33 = Object.assign({}, Reflect.get(_src_cli_groups_list_tsx__rspack_import_36, 'default'), _src_cli_groups_list_tsx__rspack_import_36);
+const route34 = Object.assign({}, Reflect.get(_src_cli_groups_members_tsx__rspack_import_37, 'default'), _src_cli_groups_members_tsx__rspack_import_37);
+const route35 = Object.assign({}, Reflect.get(_src_cli_groups_remove_tsx__rspack_import_38, 'default'), _src_cli_groups_remove_tsx__rspack_import_38);
+const route36 = Object.assign({}, Reflect.get(_src_cli_groups_set_tsx__rspack_import_39, 'default'), _src_cli_groups_set_tsx__rspack_import_39);
+const route37 = Object.assign({}, Reflect.get(_src_cli_groups_update_tsx__rspack_import_40, 'default'), _src_cli_groups_update_tsx__rspack_import_40);
+const route38 = Object.assign({}, Reflect.get(_src_cli_history_tsx__rspack_import_41, 'default'), _src_cli_history_tsx__rspack_import_41);
+const route39 = Object.assign({}, Reflect.get(_src_cli_interrupt_tsx__rspack_import_42, 'default'), _src_cli_interrupt_tsx__rspack_import_42);
+const route40 = Object.assign({}, Reflect.get(_src_cli_rollback_tsx__rspack_import_43, 'default'), _src_cli_rollback_tsx__rspack_import_43);
+const route41 = Object.assign({}, Reflect.get(_src_cli_send_tsx__rspack_import_44, 'default'), _src_cli_send_tsx__rspack_import_44);
+const route42 = Object.assign({}, Reflect.get(_src_cli_skills_add_tsx__rspack_import_45, 'default'), _src_cli_skills_add_tsx__rspack_import_45);
+const route43 = Object.assign({}, Reflect.get(_src_cli_skills_list_tsx__rspack_import_46, 'default'), _src_cli_skills_list_tsx__rspack_import_46);
+const route44 = Object.assign({}, Reflect.get(_src_cli_skills_remove_tsx__rspack_import_47, 'default'), _src_cli_skills_remove_tsx__rspack_import_47);
+const route45 = Object.assign({}, Reflect.get(_src_cli_thread_tsx__rspack_import_48, 'default'), _src_cli_thread_tsx__rspack_import_48);
+const route46 = Object.assign({}, Reflect.get(_src_cli_wait_tsx__rspack_import_49, 'default'), _src_cli_wait_tsx__rspack_import_49);
+const pluginRoot = (0, _agent_bundle_runtime__rspack_import_50.E7)({
     fallback: (0, node_url__rspack_import_2.fileURLToPath)(new URL('..', import.meta.url)),
     stateAnchor: 'user-data'
 });
@@ -33509,101 +34091,119 @@ const routes = Object.freeze({
         name: "doctor",
         module: route27
     }),
+    "cli:fresh": Object.freeze({
+        id: "cli:fresh",
+        kind: "cli",
+        name: "fresh",
+        module: route28
+    }),
     "cli:groups/add": Object.freeze({
         id: "cli:groups/add",
         kind: "cli",
         name: "groups add",
-        module: route28
+        module: route29
     }),
     "cli:groups/create": Object.freeze({
         id: "cli:groups/create",
         kind: "cli",
         name: "groups create",
-        module: route29
+        module: route30
     }),
     "cli:groups/delete": Object.freeze({
         id: "cli:groups/delete",
         kind: "cli",
         name: "groups delete",
-        module: route30
+        module: route31
     }),
     "cli:groups/get": Object.freeze({
         id: "cli:groups/get",
         kind: "cli",
         name: "groups get",
-        module: route31
+        module: route32
     }),
     "cli:groups/list": Object.freeze({
         id: "cli:groups/list",
         kind: "cli",
         name: "groups list",
-        module: route32
+        module: route33
     }),
     "cli:groups/members": Object.freeze({
         id: "cli:groups/members",
         kind: "cli",
         name: "groups members",
-        module: route33
+        module: route34
     }),
     "cli:groups/remove": Object.freeze({
         id: "cli:groups/remove",
         kind: "cli",
         name: "groups remove",
-        module: route34
+        module: route35
     }),
     "cli:groups/set": Object.freeze({
         id: "cli:groups/set",
         kind: "cli",
         name: "groups set",
-        module: route35
+        module: route36
     }),
     "cli:groups/update": Object.freeze({
         id: "cli:groups/update",
         kind: "cli",
         name: "groups update",
-        module: route36
+        module: route37
     }),
     "cli:history": Object.freeze({
         id: "cli:history",
         kind: "cli",
         name: "history",
-        module: route37
+        module: route38
+    }),
+    "cli:interrupt": Object.freeze({
+        id: "cli:interrupt",
+        kind: "cli",
+        name: "interrupt",
+        module: route39
+    }),
+    "cli:rollback": Object.freeze({
+        id: "cli:rollback",
+        kind: "cli",
+        name: "rollback",
+        module: route40
     }),
     "cli:send": Object.freeze({
         id: "cli:send",
         kind: "cli",
         name: "send",
-        module: route38
+        module: route41
     }),
     "cli:skills/add": Object.freeze({
         id: "cli:skills/add",
         kind: "cli",
         name: "skills add",
-        module: route39
+        module: route42
     }),
     "cli:skills/list": Object.freeze({
         id: "cli:skills/list",
         kind: "cli",
         name: "skills list",
-        module: route40
+        module: route43
     }),
     "cli:skills/remove": Object.freeze({
         id: "cli:skills/remove",
         kind: "cli",
         name: "skills remove",
-        module: route41
+        module: route44
     }),
     "cli:thread": Object.freeze({
         id: "cli:thread",
         kind: "cli",
         name: "thread",
-        module: route42
+        module: route45
     }),
     "cli:wait": Object.freeze({
         id: "cli:wait",
         kind: "cli",
         name: "wait",
-        module: route43
+        module: route46
     })
 });
 const requests = new Map();
@@ -33638,18 +34238,18 @@ const render = async (message)=>{
     };
     try {
         const cwd = process.cwd();
-        await (0, _agent_bundle_runtime__rspack_import_48.iC)({
+        await (0, _agent_bundle_runtime__rspack_import_51.iC)({
             capabilities: {
-                command: (0, _agent_bundle_runtime__rspack_import_48.hU)(),
-                filesystem: (0, _agent_bundle_runtime__rspack_import_48.hU)(),
-                network: (0, _agent_bundle_runtime__rspack_import_48.hU)(),
-                projectRoot: (0, _agent_bundle_runtime__rspack_import_48.qC)({
+                command: (0, _agent_bundle_runtime__rspack_import_51.hU)(),
+                filesystem: (0, _agent_bundle_runtime__rspack_import_51.hU)(),
+                network: (0, _agent_bundle_runtime__rspack_import_51.hU)(),
+                projectRoot: (0, _agent_bundle_runtime__rspack_import_51.qC)({
                     root: cwd
                 }, 'derived')
             },
-            host: (0, _agent_bundle_runtime__rspack_import_48.hU)('unsupported-surface'),
+            host: (0, _agent_bundle_runtime__rspack_import_51.hU)('unsupported-surface'),
             invocation: message.request,
-            lineage: (0, _agent_bundle_runtime__rspack_import_48.hU)('unsupported-surface'),
+            lineage: (0, _agent_bundle_runtime__rspack_import_51.hU)('unsupported-surface'),
             plugin: pluginRoot.identity,
             progress: {
                 report: async (update)=>{
@@ -33662,8 +34262,8 @@ const render = async (message)=>{
             },
             process: processHit,
             signal: controller.signal,
-            terminal: message.terminal === undefined ? (0, _agent_bundle_runtime__rspack_import_48.hU)('not-provided') : (0, _agent_bundle_runtime__rspack_import_48.qC)(message.terminal, 'native'),
-            workspace: (0, _agent_bundle_runtime__rspack_import_48.qC)({
+            terminal: message.terminal === undefined ? (0, _agent_bundle_runtime__rspack_import_51.hU)('not-provided') : (0, _agent_bundle_runtime__rspack_import_51.qC)(message.terminal, 'native'),
+            workspace: (0, _agent_bundle_runtime__rspack_import_51.qC)({
                 root: cwd
             }, 'derived')
         }, async ()=>{
@@ -33672,7 +34272,7 @@ const render = async (message)=>{
                 type: 'observed-render-start'
             });
             const renderStartedAt = performance.now();
-            const flight = (0, _agent_bundle_runtime_flight_server__rspack_import_49.y)(composeLayouts(observedRoute, {
+            const flight = (0, _agent_bundle_runtime_flight_server__rspack_import_52.y)(composeLayouts(observedRoute, {
                 ...message.props,
                 signal: controller.signal
             }, controller.signal), {

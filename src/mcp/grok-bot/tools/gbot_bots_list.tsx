@@ -42,7 +42,7 @@ export default defineTool(
     },
   },
   async ({ kind }) => {
-    const all = await withRedactedErrors(async () => listAgents(await connectGateway()));
+    const all = await withRedactedErrors(async () => listAgents(await connectGateway(), { fallbackToBackend: true }));
     const rows = kind === 'all'
       ? all
       : all.filter((rec: { isGroup?: boolean }) => (kind === 'group' ? Boolean(rec.isGroup) : !rec.isGroup));
