@@ -122,16 +122,34 @@ test("test mode allows only loopback, for gateway and backend, and ignores escap
 
 test("redacts bearer, basic, cookie, and token-like fields", () => {
   const out = redactSecrets(
-    'EnsureSandBox failed: 401 {"gatewayToken":"supersecret","x-anyrun-network-token":"route"} ' +
+    'EnsureSandBox failed: 401 {"gatewayToken":"supersecret","gatewayPortToken":"portsec1","gateway_port_token":"portsec2","anyrunPortToken":"portsec3","anyrun_port_token":"portsec4","anyrunNetworkToken":"netsec1","networkToken":"netsec2","x-anyrun-network-token":"route","x-anyrun-port-token":"portjson"} ' +
+      "X-Anyrun-Port-Token: portheader x-anyrun-port-token=porteq " +
       "Bearer abc.def-ghi+= authorization: Basic YWJjMTIz Cookie: sid=keepsecret Set-Cookie: a=b",
   );
   assert.match(out, /Bearer <redacted>/);
   assert.match(out, /gatewayToken":"<redacted>/);
+  assert.match(out, /gatewayPortToken":"<redacted>/);
+  assert.match(out, /x-anyrun-port-token":"<redacted>/);
+  assert.match(out, /X-Anyrun-Port-Token: <redacted>/);
+  assert.match(out, /x-anyrun-port-token=<redacted>/);
   assert.match(out, /authorization: <redacted>/i);
   assert.match(out, /Cookie: <redacted>/i);
   assert.match(out, /Set-Cookie: <redacted>/i);
-  assert.doesNotMatch(out, /supersecret/);
-  assert.doesNotMatch(out, /abc\.def-ghi/);
-  assert.doesNotMatch(out, /YWJjMTIz/);
-  assert.doesNotMatch(out, /keepsecret/);
+  for (const leaked of [
+    "supersecret",
+    "portsec1",
+    "portsec2",
+    "portsec3",
+    "portsec4",
+    "netsec1",
+    "netsec2",
+    "portjson",
+    "portheader",
+    "porteq",
+    "abc.def-ghi",
+    "YWJjMTIz",
+    "keepsecret",
+  ]) {
+    assert.equal(out.includes(leaked), false, `secret should be redacted: ${leaked}`);
+  }
 });

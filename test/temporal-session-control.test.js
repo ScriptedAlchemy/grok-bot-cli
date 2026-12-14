@@ -303,6 +303,9 @@ test("CLI interrupt, fresh, and rollback commands return consistent --json recei
       return [404, { error: "unexpected" }];
     },
     (url) => {
+      if (url === "/aiserver.v1.GrokBotService/EnsureSandBox") {
+        return [200, { gatewayUrl: f.boxUrl, gatewayToken: "box-test-token" }];
+      }
       if (url === "/aiserver.v1.GrokBotService/InterruptGrokBotAgentRun") return [200, { hadActiveRun: true }];
       if (url === "/aiserver.v1.GrokBotService/StartFreshGrokBotConversation") return [200, {}];
       if (url === "/aiserver.v1.GrokBotService/RollBackGrokBotConversation") return [200, {}];
@@ -315,11 +318,11 @@ test("CLI interrupt, fresh, and rollback commands return consistent --json recei
     USERPROFILE: home,
     GROK_BOT_TEST: "1",
     GROK_BOT_ALLOW_LOCAL_GATEWAY: "1",
-    GROK_BOT_GATEWAY_URL: f.boxUrl,
-    GROK_BOT_GATEWAY_TOKEN: "box-test-token",
     CURSOR_API_BASE_URL: f.backendUrl,
     CURSOR_ACCESS_TOKEN: "backend-test-token",
   };
+  delete env.GROK_BOT_GATEWAY_URL;
+  delete env.GROK_BOT_GATEWAY_TOKEN;
 
   const intDoc = JSON.parse((await exec(process.execPath, [CLI, "interrupt", "TempBot", "--session-id", "s-9", "--json"], { env })).stdout);
   assert.equal(intDoc.action, "interrupt");

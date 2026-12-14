@@ -48,17 +48,23 @@ async function createRegressionFixture(t, { boxHandler, backendHandler } = {}) {
   for (const key of Object.keys(baseEnv)) {
     if (/^(GROK_BOT_|CURSOR_|SAND_)/.test(key)) delete baseEnv[key];
   }
+  const boxUrl = `http://127.0.0.1:${boxServer.address().port}`;
   const env = {
     ...baseEnv,
     GROK_BOT_TEST: "1",
     GROK_BOT_ALLOW_LOCAL_GATEWAY: "1",
-    GROK_BOT_GATEWAY_URL: `http://127.0.0.1:${boxServer.address().port}`,
+    GROK_BOT_GATEWAY_URL: boxUrl,
     GROK_BOT_GATEWAY_TOKEN: "fixture-box-token",
     CURSOR_API_BASE_URL: `http://127.0.0.1:${backendServer.address().port}`,
   };
-  const run = (args, extraEnv = {}) =>
-    exec(process.execPath, [CLI, ...args], { env: { ...env, ...extraEnv } });
-  return { calls, home, run };
+  const run = (args, extraEnv = {}) => {
+    const merged = { ...env, ...extraEnv };
+    for (const [k, v] of Object.entries(merged)) {
+      if (v === null || v === undefined) delete merged[k];
+    }
+    return exec(process.execPath, [CLI, ...args], { env: merged });
+  };
+  return { calls, home, run, boxUrl };
 }
 
 test("CLI bots/* and groups/* full CRUD routes work end-to-end against gateway", async (t) => {
@@ -295,6 +301,9 @@ test("CLI search routes box searchConversation and backend SearchGrokBotTranscri
       return [404, { error: `unexpected ${url}` }];
     },
     backendHandler: (url, body) => {
+      if (url === "/aiserver.v1.GrokBotService/EnsureSandBox") {
+        return [200, { gatewayUrl: f.boxUrl, gatewayToken: "fixture-box-token" }];
+      }
       if (url === "/aiserver.v1.GrokBotService/SearchGrokBotTranscripts") {
         return [200, {
           messageMatches: [
@@ -317,7 +326,11 @@ test("CLI search routes box searchConversation and backend SearchGrokBotTranscri
   assert.equal(boxDoc.matches[0].entryId, "m-box-1");
 
   // Temporal targeted search via backend SearchGrokBotTranscripts
-  const srvDoc = JSON.parse((await f.run(["search", "incident", "CloudBot", "--json"], { CURSOR_ACCESS_TOKEN: "tok-search" })).stdout);
+  const srvDoc = JSON.parse((await f.run(["search", "incident", "CloudBot", "--json"], {
+    GROK_BOT_GATEWAY_URL: null,
+    GROK_BOT_GATEWAY_TOKEN: null,
+    CURSOR_ACCESS_TOKEN: "tok-search",
+  })).stdout);
   assert.equal(srvDoc.exitCode, 0);
   assert.equal(srvDoc.route, "server");
   assert.equal(srvDoc.coverage, "resumable");
@@ -327,7 +340,11 @@ test("CLI search routes box searchConversation and backend SearchGrokBotTranscri
   assert.deepEqual(srvCall.body, { target: 1, query: "incident", limit: 20, agentId: "bot-srv" });
 
   // Global cross-conversation search via backend SearchGrokBotTranscripts
-  const globalDoc = JSON.parse((await f.run(["search", "quarterly", "--continuation", "cont-token-2", "--json"], { CURSOR_ACCESS_TOKEN: "tok-search" })).stdout);
+  const globalDoc = JSON.parse((await f.run(["search", "quarterly", "--continuation", "cont-token-2", "--json"], {
+    GROK_BOT_GATEWAY_URL: null,
+    GROK_BOT_GATEWAY_TOKEN: null,
+    CURSOR_ACCESS_TOKEN: "tok-search",
+  })).stdout);
   assert.equal(globalDoc.exitCode, 0);
   assert.equal(globalDoc.route, "server");
   assert.equal(globalDoc.target, undefined);

@@ -19,12 +19,36 @@ export function parseGatewayHeaders(raw) {
   return normalizeHeaderMap(parsed);
 }
 
+function firstHeaderToken(...values) {
+  for (const value of values) {
+    if (value == null) continue;
+    const str = String(value).trim();
+    if (str) return str;
+  }
+  return "";
+}
+
 export function headersFromEnsureSandbox(body) {
   if (!body || typeof body !== "object") return {};
   const mapped = normalizeHeaderMap(body.gatewayHeaders || body.gateway_headers);
-  if (Object.keys(mapped).length) return mapped;
-  const token = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
-  return token ? { "x-anyrun-network-token": String(token) } : {};
+  const networkToken = firstHeaderToken(
+    body.anyrunNetworkToken,
+    body.anyrun_network_token,
+    body.networkToken,
+  );
+  if (networkToken && !mapped["x-anyrun-network-token"]) {
+    mapped["x-anyrun-network-token"] = networkToken;
+  }
+  const portToken = firstHeaderToken(
+    body.gatewayPortToken,
+    body.gateway_port_token,
+    body.anyrunPortToken,
+    body.anyrun_port_token,
+  );
+  if (portToken && !mapped["x-anyrun-port-token"]) {
+    mapped["x-anyrun-port-token"] = portToken;
+  }
+  return mapped;
 }
 
 export function headersFromEnv() {

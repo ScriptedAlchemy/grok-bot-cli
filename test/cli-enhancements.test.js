@@ -35,16 +35,22 @@ async function createCliFixture(t, handler) {
   for (const key of Object.keys(baseEnv)) {
     if (/^(GROK_BOT_|CURSOR_|SAND_)/.test(key)) delete baseEnv[key];
   }
+  const boxUrl = `http://127.0.0.1:${server.address().port}`;
   const env = {
     ...baseEnv,
     GROK_BOT_TEST: "1",
     GROK_BOT_ALLOW_LOCAL_GATEWAY: "1",
-    GROK_BOT_GATEWAY_URL: `http://127.0.0.1:${server.address().port}`,
+    GROK_BOT_GATEWAY_URL: boxUrl,
     GROK_BOT_GATEWAY_TOKEN: "fixture-token",
   };
-  const run = (args, extraEnv = {}) =>
-    exec(process.execPath, [CLI, ...args], { env: { ...env, ...extraEnv } });
-  return { calls, run, home, baseEnv };
+  const run = (args, extraEnv = {}) => {
+    const merged = { ...env, ...extraEnv };
+    for (const [k, v] of Object.entries(merged)) {
+      if (v === null || v === undefined) delete merged[k];
+    }
+    return exec(process.execPath, [CLI, ...args], { env: merged });
+  };
+  return { calls, run, home, baseEnv, boxUrl };
 }
 
 test("thread --json exposes consistent cursor, entryCount, and gapReset on initial and rooted reads", async (t) => {
@@ -179,6 +185,10 @@ test("send --json transparently falls back from box 409 to backend SendGrokBotUs
     const body = raw ? JSON.parse(raw) : {};
     f.calls.push({ url: req.url, body });
     res.setHeader("content-type", "application/json");
+    if (req.url === "/aiserver.v1.GrokBotService/EnsureSandBox") {
+      res.end(JSON.stringify({ gatewayUrl: f.boxUrl, gatewayToken: "fixture-token" }));
+      return;
+    }
     if (req.url === "/aiserver.v1.GrokBotService/SendGrokBotUserMessage") {
       res.end(JSON.stringify({ dispatched: true, delivery: "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL", workflowId: "wf-cli-1" }));
       return;
@@ -196,6 +206,8 @@ test("send --json transparently falls back from box 409 to backend SendGrokBotUs
 
   const backendUrl = `http://127.0.0.1:${backendServer.address().port}`;
   const res = await f.run(["send", "Researcher", "hello temporal", "--json"], {
+    GROK_BOT_GATEWAY_URL: null,
+    GROK_BOT_GATEWAY_TOKEN: null,
     CURSOR_ACCESS_TOKEN: "cli-test-token",
     CURSOR_API_BASE_URL: backendUrl,
   });
@@ -226,6 +238,10 @@ test("send forwards --reply-to and --client-nonce on both box and temporal paths
     const body = raw ? JSON.parse(raw) : {};
     f.calls.push({ url: req.url, body });
     res.setHeader("content-type", "application/json");
+    if (req.url === "/aiserver.v1.GrokBotService/EnsureSandBox") {
+      res.end(JSON.stringify({ gatewayUrl: f.boxUrl, gatewayToken: "fixture-token" }));
+      return;
+    }
     if (req.url === "/aiserver.v1.GrokBotService/SendGrokBotUserMessage") {
       res.end(JSON.stringify({ dispatched: true, delivery: "ACCEPTED_TEMPORAL" }));
       return;
@@ -255,7 +271,12 @@ test("send forwards --reply-to and --client-nonce on both box and temporal paths
 
   const srvRes = await f.run(
     ["send", "TemporalBot", "temporal reply", "--correlation-id", "corr-srv-1", "--reply-to", "msg-root-srv", "--client-nonce", "nonce-cli-srv", "--json"],
-    { CURSOR_ACCESS_TOKEN: "cli-test-token", CURSOR_API_BASE_URL: backendUrl },
+    {
+      GROK_BOT_GATEWAY_URL: null,
+      GROK_BOT_GATEWAY_TOKEN: null,
+      CURSOR_ACCESS_TOKEN: "cli-test-token",
+      CURSOR_API_BASE_URL: backendUrl,
+    },
   );
   const srvDoc = JSON.parse(srvRes.stdout);
   assert.equal(srvDoc.exitCode, 0);
@@ -281,6 +302,10 @@ test("send --json surfaces clientNonce and rejectionCode when temporal GetGrokBo
     for await (const chunk of req) raw += chunk;
     f.calls.push({ url: req.url, body: raw ? JSON.parse(raw) : {} });
     res.setHeader("content-type", "application/json");
+    if (req.url === "/aiserver.v1.GrokBotService/EnsureSandBox") {
+      res.end(JSON.stringify({ gatewayUrl: f.boxUrl, gatewayToken: "fixture-token" }));
+      return;
+    }
     if (req.url === "/aiserver.v1.GrokBotService/SendGrokBotUserMessage") {
       res.end(JSON.stringify({ dispatched: true, delivery: "ACCEPTED_TEMPORAL" }));
       return;
@@ -298,7 +323,12 @@ test("send --json surfaces clientNonce and rejectionCode when temporal GetGrokBo
 
   const err = await f.run(
     ["send", "TemporalBot", "will reject", "--client-nonce", "nonce-reject-cli", "--json"],
-    { CURSOR_ACCESS_TOKEN: "cli-test-token", CURSOR_API_BASE_URL: `http://127.0.0.1:${backendServer.address().port}` },
+    {
+      GROK_BOT_GATEWAY_URL: null,
+      GROK_BOT_GATEWAY_TOKEN: null,
+      CURSOR_ACCESS_TOKEN: "cli-test-token",
+      CURSOR_API_BASE_URL: `http://127.0.0.1:${backendServer.address().port}`,
+    },
   ).catch((e) => e);
   assert.equal(err.code, 1);
   const doc = JSON.parse(err.stdout);

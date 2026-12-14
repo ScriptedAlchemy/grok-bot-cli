@@ -65184,7 +65184,9 @@ var __webpack_modules__ = {
                     "hint",
                     "code",
                     "status",
-                    "verification"
+                    "verification",
+                    "method",
+                    "causeSummary"
                 ]){
                     if (error[key] !== undefined) out[key] = error[key];
                 }
@@ -66719,18 +66721,99 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         var _grok_approvals_js__rspack_import_5 = __webpack_require__("./src/core/grok-approvals.js");
         var _transcript_js__rspack_import_6 = __webpack_require__("./src/core/transcript.js");
         class GatewayError extends Error {
-            constructor(message, { status, method, code, reason, hint } = {}){
-                super(message);
+            constructor(message, { status, method, code, reason, hint, delivery, cause, causeSummary } = {}){
+                super(message, cause !== undefined ? {
+                    cause
+                } : undefined);
                 this.name = "GatewayError";
                 this.status = status;
                 this.method = method;
                 if (code !== undefined) this.code = code;
                 if (reason !== undefined) this.reason = reason;
                 if (hint !== undefined) this.hint = hint;
+                if (delivery !== undefined) this.delivery = delivery;
+                if (causeSummary !== undefined) this.causeSummary = causeSummary;
             }
         }
         function isHibernatedResponse(status, headers) {
             return status === 417 && headers?.get?.("x-anyrun-error-source") === "anyrun-proxy" && headers?.get?.("x-anyrun-failure-reason") === "pod_hibernated";
+        }
+        function isPodNotFoundResponse(status, headers) {
+            if (status !== 404) return false;
+            if (headers?.get?.("x-anyrun-failure-reason") !== "pod_not_found") return false;
+            const source = headers?.get?.("x-anyrun-error-source");
+            return !source || source === "anyrun-proxy";
+        }
+        function isReconnectableResponse(status, headers) {
+            return isHibernatedResponse(status, headers) || isPodNotFoundResponse(status, headers);
+        }
+        const SAND_SEND_REFUSED_RE = /Sand ?box session (?:is not permitted|may not make this request)/i;
+        function extractCauseSummary(error) {
+            const parts = [];
+            let cur = error?.cause;
+            const seen = new Set();
+            while(cur && typeof cur === "object" && !seen.has(cur) && parts.length < 3){
+                seen.add(cur);
+                const code = typeof cur.code === "string" && cur.code.trim() ? cur.code.trim() : "";
+                const msg = typeof cur.message === "string" && cur.message.trim() ? cur.message.trim() : "";
+                if (code && msg && !msg.includes(code)) {
+                    parts.push(`${code}: ${msg}`);
+                } else if (code || msg) {
+                    parts.push(code || msg);
+                } else if (Array.isArray(cur.errors) && cur.errors.length > 0) {
+                    const inner = cur.errors.slice(0, 2).map((e)=>e && typeof e === "object" ? e.code && e.message && !String(e.message).includes(String(e.code)) ? `${e.code}: ${e.message}` : e.code || e.message || "" : String(e)).filter(Boolean).join("; ");
+                    if (inner) parts.push(inner);
+                }
+                cur = cur.cause;
+            }
+            return parts.length ? (0, _url_policy_js__rspack_import_4.fp)(parts.join(" -> ").slice(0, 300)) : "";
+        }
+        function extractCauseCode(error) {
+            let cur = error?.cause;
+            const seen = new Set();
+            while(cur && typeof cur === "object" && !seen.has(cur)){
+                seen.add(cur);
+                if (typeof cur.code === "string" && cur.code.trim()) return cur.code.trim();
+                if (Array.isArray(cur.errors)) {
+                    for (const e of cur.errors){
+                        if (e && typeof e === "object" && typeof e.code === "string" && e.code.trim()) {
+                            return e.code.trim();
+                        }
+                    }
+                }
+                cur = cur.cause;
+            }
+            return undefined;
+        }
+        function safeHostLabel(rawUrl) {
+            try {
+                const u = new URL(String(rawUrl));
+                return u.host || u.hostname || "";
+            } catch  {
+                return "";
+            }
+        }
+        function wrapFetchError(method, url, error) {
+            if (error instanceof GatewayError || error instanceof DOMException || error?.name === "AbortError" || error?.name === "TimeoutError") {
+                return error;
+            }
+            const baseMsg = (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error));
+            const host = (0, _url_policy_js__rspack_import_4.fp)(safeHostLabel(url));
+            const causeSummary = extractCauseSummary(error);
+            const causeCode = extractCauseCode(error);
+            const target = host ? `${method} (${host})` : method;
+            const detail = causeSummary ? `${baseMsg} (${causeSummary})` : baseMsg;
+            const hint = causeSummary ? `Network error during ${method} (${causeSummary}). Check connectivity, proxy/TLS settings, and run \`gbot doctor --probe\`.` : `Network error during ${method}. Check connectivity, proxy/TLS settings, and run \`gbot doctor --probe\`.`;
+            return new GatewayError(`${target} failed: ${detail}`, {
+                method,
+                code: causeCode,
+                reason: "network-error",
+                hint,
+                cause: error?.cause ?? error,
+                ...causeSummary ? {
+                    causeSummary
+                } : {}
+            });
         }
         function classifyHttpFailure(method, status, headers, detail = "") {
             if (isHibernatedResponse(status, headers)) {
@@ -66769,6 +66852,13 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     hint: "Gateway rate-limited the request. Wait briefly before retrying."
                 };
             }
+            if (status === 502 && SAND_SEND_REFUSED_RE.test(String(detail ?? ""))) {
+                return {
+                    reason: "sand-send-refused",
+                    delivery: "rejected",
+                    hint: "The box gateway refused this sandbox session request (message was not delivered; do not resend). Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN for SendGrokBotUserMessage."
+                };
+            }
             if (status >= 500) {
                 return {
                     reason: "gateway-unavailable",
@@ -66794,6 +66884,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         }
         const GATEWAY_TIMEOUT_MS = 30000;
         const GATEWAY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+        const LIST_AGENTS_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
         const READ_ONLY_METHODS = new Set([
             "listAgents",
             "getAgentWorkflows",
@@ -66826,6 +66917,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         }
         function gatewayTokenFromEnv() {
             return (process.env.GROK_BOT_GATEWAY_TOKEN || "").trim();
+        }
+        function hasGatewayOverrideEnv() {
+            return Boolean((process.env.GROK_BOT_GATEWAY_URL || "").trim() && gatewayTokenFromEnv());
         }
         function gatewayOverride() {
             const token = gatewayTokenFromEnv();
@@ -66893,8 +66987,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return Buffer.concat(chunks.map((c)=>Buffer.from(c.buffer ?? c, c.byteOffset ?? 0, c.byteLength ?? c.length))).toString("utf8");
         }
-        async function readJson(res) {
-            const text = await readTextCapped(res, GATEWAY_MAX_RESPONSE_BYTES);
+        async function readJson(res, maxBytes = GATEWAY_MAX_RESPONSE_BYTES) {
+            const text = await readTextCapped(res, maxBytes);
             if (!text) return {};
             try {
                 return JSON.parse(text);
@@ -66933,7 +67027,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 body = await readJson(res);
             } catch (error) {
                 assertGatewayActive(signal);
-                throw error;
+                throw wrapFetchError("EnsureSandBox", url, error);
             }
             assertGatewayActive(signal);
             if (!res.ok) {
@@ -66967,7 +67061,14 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         async function connectGateway({ signal, appSessionOptions } = {}) {
             assertGatewayActive(signal);
             const override = gatewayOverride();
-            if (override) return override;
+            if (override) {
+                reconnectStates.set(override, {
+                    override: true,
+                    generation: 0,
+                    pending: null
+                });
+                return override;
+            }
             const fromApp = sessionFromApp(appSessionOptions);
             if (fromApp) {
                 let accountKey = null;
@@ -67052,12 +67153,13 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             await state.pending;
             assertGatewayActive(signal);
         }
-        async function gatewayCall(session, method, body = {}, { signal, reconnected = false } = {}) {
+        async function gatewayCall(session, method, body = {}, { signal, reconnected = false, maxResponseBytes } = {}) {
             assertGatewayActive(signal);
             const base = (0, _url_policy_js__rspack_import_4.Re)(session.gatewayUrl, {
                 kind: "gateway"
             });
             const url = base + "/api/" + method;
+            const maxBytes = maxResponseBytes ?? (method === "listAgents" ? LIST_AGENTS_MAX_RESPONSE_BYTES : GATEWAY_MAX_RESPONSE_BYTES);
             const prompt = method === "sendPrompt";
             const reconnectState = reconnectStates.get(session);
             const generation = reconnectState?.generation;
@@ -67072,18 +67174,19 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             let res, data;
             try {
                 res = await fetch(url, options);
-                data = await readJson(res);
+                data = await readJson(res, maxBytes);
             } catch (error) {
                 if (!prompt) assertGatewayActive(signal);
-                throw error;
+                throw wrapFetchError(method, url, error);
             }
             if (!prompt) assertGatewayActive(signal);
             if (!res.ok) {
-                if (!reconnected && READ_ONLY_METHODS.has(method) && reconnectState && (reconnectState.accountKey || reconnectState.accessToken) && isHibernatedResponse(res.status, res.headers)) {
+                if (!reconnected && READ_ONLY_METHODS.has(method) && reconnectState && (reconnectState.accountKey || reconnectState.accessToken) && isReconnectableResponse(res.status, res.headers)) {
                     await refreshGateway(session, reconnectState, generation, signal);
                     return gatewayCall(session, method, body, {
                         signal,
-                        reconnected: true
+                        reconnected: true,
+                        maxResponseBytes
                     });
                 }
                 const detail = data.message || data.error || data.raw || res.statusText;
@@ -67651,6 +67754,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         }
         function resolveBackendCredentials(session, { appSessionOptions } = {}) {
             const state = reconnectStates.get(session);
+            if (state?.override || hasGatewayOverrideEnv()) {
+                return null;
+            }
             const effectiveAppOptions = appSessionOptions ?? state?.appSessionOptions;
             const envToken = accessTokenFromEnv();
             if (envToken) {
@@ -67691,6 +67797,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function isServerBotBoxRejection(error) {
             return error instanceof GatewayError && error.status === 409 && error.reason === "server-bot-unsupported";
         }
+        function isDefinitiveSendBoxRefusal(error) {
+            return isServerBotBoxRejection(error) || error instanceof GatewayError && error.status === 502 && error.reason === "sand-send-refused";
+        }
         function assertNoServerRefusal(body, method) {
             if (!body || typeof body !== "object" || !body.refusal || typeof body.refusal !== "object") return;
             const refusal = body.refusal;
@@ -67725,8 +67834,15 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 body: JSON.stringify(payload)
             };
             assertGatewayActive(signal);
-            const res = await fetch(url, options);
-            const body = await readJson(res);
+            let res, body;
+            try {
+                res = await fetch(url, options);
+                body = await readJson(res);
+            } catch (error) {
+                if (!preserveDeadlineOnAbort) assertGatewayActive(signal);
+                throw wrapFetchError(method, url, error);
+            }
+            if (!preserveDeadlineOnAbort) assertGatewayActive(signal);
             if (!res.ok) {
                 const detail = body.message || body.error || body.raw || res.statusText;
                 const classified = classifyHttpFailure(method, res.status, res.headers, detail);
@@ -67856,7 +67972,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                             signal: extra.signal
                         });
                     } catch (boxErr) {
-                        if (boxErr instanceof GatewayError && boxErr.status === 409 && boxErr.reason === "server-bot-unsupported") {
+                        if (isDefinitiveSendBoxRefusal(boxErr)) {
                             const creds = resolveBackendCredentials(session, {
                                 appSessionOptions: extra.appSessionOptions
                             });
@@ -68878,21 +68994,26 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     } : {},
                     ...error && typeof error === "object" && typeof error.hint === "string" ? {
                         hint: error.hint
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.causeSummary === "string" ? {
+                        causeSummary: error.causeSummary
                     } : {}
                 };
             }
             const connectMs = Date.now() - connectStart;
             const healthStart = Date.now();
             let health;
+            let healthUrl = `${String(session.gatewayUrl || "").replace(/\/$/, "")}/health`;
             try {
                 const base = (0, _url_policy_js__rspack_import_4.Re)(session.gatewayUrl, {
                     kind: "gateway"
                 });
+                healthUrl = `${base}/health`;
                 const headers = {
                     ...(0, _headers_js__rspack_import_1.A1)(session)
                 };
                 delete headers["content-type"];
-                const res = await fetch(`${base}/health`, {
+                const res = await fetch(healthUrl, {
                     method: "GET",
                     redirect: "error",
                     signal: probeDeadline(signal, timeoutMs),
@@ -68921,10 +69042,23 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     };
                 }
             } catch (error) {
+                const wrapped = wrapFetchError("health", healthUrl, error);
                 health = {
                     ok: false,
                     latencyMs: Date.now() - healthStart,
-                    error: (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error))
+                    error: (0, _url_policy_js__rspack_import_4.fp)(wrapped instanceof Error ? wrapped.message : String(wrapped)),
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.code === "string" ? {
+                        code: wrapped.code
+                    } : {},
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.reason === "string" ? {
+                        reason: wrapped.reason
+                    } : {},
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.hint === "string" ? {
+                        hint: wrapped.hint
+                    } : {},
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.causeSummary === "string" ? {
+                        causeSummary: wrapped.causeSummary
+                    } : {}
                 };
             }
             const listStart = Date.now();
@@ -68965,6 +69099,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     } : {},
                     ...error && typeof error === "object" && typeof error.hint === "string" ? {
                         hint: error.hint
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.causeSummary === "string" ? {
+                        causeSummary: error.causeSummary
                     } : {}
                 };
             }
@@ -69065,14 +69202,26 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return normalizeHeaderMap(parsed);
         }
+        function firstHeaderToken(...values) {
+            for (const value of values){
+                if (value == null) continue;
+                const str = String(value).trim();
+                if (str) return str;
+            }
+            return "";
+        }
         function headersFromEnsureSandbox(body) {
             if (!body || typeof body !== "object") return {};
             const mapped = normalizeHeaderMap(body.gatewayHeaders || body.gateway_headers);
-            if (Object.keys(mapped).length) return mapped;
-            const token = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
-            return token ? {
-                "x-anyrun-network-token": String(token)
-            } : {};
+            const networkToken = firstHeaderToken(body.anyrunNetworkToken, body.anyrun_network_token, body.networkToken);
+            if (networkToken && !mapped["x-anyrun-network-token"]) {
+                mapped["x-anyrun-network-token"] = networkToken;
+            }
+            const portToken = firstHeaderToken(body.gatewayPortToken, body.gateway_port_token, body.anyrunPortToken, body.anyrun_port_token);
+            if (portToken && !mapped["x-anyrun-port-token"]) {
+                mapped["x-anyrun-port-token"] = portToken;
+            }
+            return mapped;
         }
         function headersFromEnv() {
             return parseGatewayHeaders(process.env.GROK_BOT_GATEWAY_HEADERS);
@@ -69913,8 +70062,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             s = s.replace(/(^|[\s,{;])((?:set-cookie|cookie)\s*[:=]\s*)([^\n;]+?)(?=\s+(?:set-cookie|cookie|authorization|proxy-authorization)\b|\s*$)/gi, "$1$2<redacted>");
             s = s.replace(/(^|[\s,{;])((?:authorization|proxy-authorization)\s*[:=]\s*)(\S+(?:\s+\S+)?)/gi, "$1$2<redacted>");
             s = s.replace(/Bearer\s+[A-Za-z0-9._+\/=-]+/gi, "Bearer <redacted>");
-            s = s.replace(/(["']?(?:authorization|gatewayToken|gateway_token|access_token|accessToken|refresh_token|refreshToken|token|x-anyrun-network-token|cookie|set-cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, "$1<redacted>");
-            s = s.replace(/(x-anyrun-network-token\s*[=:]\s*)(\S+)/gi, "$1<redacted>");
+            s = s.replace(/(["']?(?:authorization|gatewayToken|gateway_token|gatewayPortToken|gateway_port_token|anyrunPortToken|anyrun_port_token|anyrunNetworkToken|anyrun_network_token|networkToken|access_token|accessToken|refresh_token|refreshToken|token|x-anyrun-network-token|x-anyrun-port-token|cookie|set-cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, "$1<redacted>");
+            s = s.replace(/(x-anyrun-(?:network|port)-token\s*[=:]\s*)(\S+)/gi, "$1<redacted>");
             return s;
         }
         __webpack_require__.d(__webpack_exports__, {

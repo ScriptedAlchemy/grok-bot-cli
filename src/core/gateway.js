@@ -14,14 +14,16 @@ import { grokApproval, grokApprovalResponseSchema } from "./grok-approvals.js";
 import { sourceEntryId } from "./transcript.js";
 
 export class GatewayError extends Error {
-  constructor(message, { status, method, code, reason, hint } = {}) {
-    super(message);
+  constructor(message, { status, method, code, reason, hint, delivery, cause, causeSummary } = {}) {
+    super(message, cause !== undefined ? { cause } : undefined);
     this.name = "GatewayError";
     this.status = status;
     this.method = method;
     if (code !== undefined) this.code = code;
     if (reason !== undefined) this.reason = reason;
     if (hint !== undefined) this.hint = hint;
+    if (delivery !== undefined) this.delivery = delivery;
+    if (causeSummary !== undefined) this.causeSummary = causeSummary;
   }
 }
 
@@ -31,6 +33,101 @@ function isHibernatedResponse(status, headers) {
     headers?.get?.("x-anyrun-error-source") === "anyrun-proxy" &&
     headers?.get?.("x-anyrun-failure-reason") === "pod_hibernated"
   );
+}
+
+function isPodNotFoundResponse(status, headers) {
+  if (status !== 404) return false;
+  if (headers?.get?.("x-anyrun-failure-reason") !== "pod_not_found") return false;
+  const source = headers?.get?.("x-anyrun-error-source");
+  return !source || source === "anyrun-proxy";
+}
+
+function isReconnectableResponse(status, headers) {
+  return isHibernatedResponse(status, headers) || isPodNotFoundResponse(status, headers);
+}
+
+const SAND_SEND_REFUSED_RE = /Sand ?box session (?:is not permitted|may not make this request)/i;
+
+function extractCauseSummary(error) {
+  const parts = [];
+  let cur = error?.cause;
+  const seen = new Set();
+  while (cur && typeof cur === "object" && !seen.has(cur) && parts.length < 3) {
+    seen.add(cur);
+    const code = typeof cur.code === "string" && cur.code.trim() ? cur.code.trim() : "";
+    const msg = typeof cur.message === "string" && cur.message.trim() ? cur.message.trim() : "";
+    if (code && msg && !msg.includes(code)) {
+      parts.push(`${code}: ${msg}`);
+    } else if (code || msg) {
+      parts.push(code || msg);
+    } else if (Array.isArray(cur.errors) && cur.errors.length > 0) {
+      const inner = cur.errors
+        .slice(0, 2)
+        .map((e) => (e && typeof e === "object"
+          ? (e.code && e.message && !String(e.message).includes(String(e.code)) ? `${e.code}: ${e.message}` : e.code || e.message || "")
+          : String(e)))
+        .filter(Boolean)
+        .join("; ");
+      if (inner) parts.push(inner);
+    }
+    cur = cur.cause;
+  }
+  return parts.length ? redactSecrets(parts.join(" -> ").slice(0, 300)) : "";
+}
+
+function extractCauseCode(error) {
+  let cur = error?.cause;
+  const seen = new Set();
+  while (cur && typeof cur === "object" && !seen.has(cur)) {
+    seen.add(cur);
+    if (typeof cur.code === "string" && cur.code.trim()) return cur.code.trim();
+    if (Array.isArray(cur.errors)) {
+      for (const e of cur.errors) {
+        if (e && typeof e === "object" && typeof e.code === "string" && e.code.trim()) {
+          return e.code.trim();
+        }
+      }
+    }
+    cur = cur.cause;
+  }
+  return undefined;
+}
+
+function safeHostLabel(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl));
+    return u.host || u.hostname || "";
+  } catch {
+    return "";
+  }
+}
+
+function wrapFetchError(method, url, error) {
+  if (
+    error instanceof GatewayError ||
+    error instanceof DOMException ||
+    error?.name === "AbortError" ||
+    error?.name === "TimeoutError"
+  ) {
+    return error;
+  }
+  const baseMsg = redactSecrets(error instanceof Error ? error.message : String(error));
+  const host = redactSecrets(safeHostLabel(url));
+  const causeSummary = extractCauseSummary(error);
+  const causeCode = extractCauseCode(error);
+  const target = host ? `${method} (${host})` : method;
+  const detail = causeSummary ? `${baseMsg} (${causeSummary})` : baseMsg;
+  const hint = causeSummary
+    ? `Network error during ${method} (${causeSummary}). Check connectivity, proxy/TLS settings, and run \`gbot doctor --probe\`.`
+    : `Network error during ${method}. Check connectivity, proxy/TLS settings, and run \`gbot doctor --probe\`.`;
+  return new GatewayError(`${target} failed: ${detail}`, {
+    method,
+    code: causeCode,
+    reason: "network-error",
+    hint,
+    cause: error?.cause ?? error,
+    ...(causeSummary ? { causeSummary } : {}),
+  });
 }
 
 function classifyHttpFailure(method, status, headers, detail = "") {
@@ -72,6 +169,13 @@ function classifyHttpFailure(method, status, headers, detail = "") {
       hint: "Gateway rate-limited the request. Wait briefly before retrying.",
     };
   }
+  if (status === 502 && SAND_SEND_REFUSED_RE.test(String(detail ?? ""))) {
+    return {
+      reason: "sand-send-refused",
+      delivery: "rejected",
+      hint: "The box gateway refused this sandbox session request (message was not delivered; do not resend). Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN for SendGrokBotUserMessage.",
+    };
+  }
   if (status >= 500) {
     return {
       reason: "gateway-unavailable",
@@ -102,6 +206,7 @@ function classifySessionError(error) {
 // ponytail: fixed 30 s deadline and buffered byte cap; upgrade path is per-method budgets plus streaming reads.
 const GATEWAY_TIMEOUT_MS = 30000;
 export const GATEWAY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+export const LIST_AGENTS_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
 const READ_ONLY_METHODS = new Set([
   "listAgents",
   "getAgentWorkflows",
@@ -139,6 +244,10 @@ function accessTokenFromEnv() {
 
 function gatewayTokenFromEnv() {
   return (process.env.GROK_BOT_GATEWAY_TOKEN || "").trim();
+}
+
+function hasGatewayOverrideEnv() {
+  return Boolean((process.env.GROK_BOT_GATEWAY_URL || "").trim() && gatewayTokenFromEnv());
 }
 
 function gatewayOverride() {
@@ -215,8 +324,8 @@ async function readTextCapped(res, maxBytes) {
   return Buffer.concat(chunks.map((c) => Buffer.from(c.buffer ?? c, c.byteOffset ?? 0, c.byteLength ?? c.length))).toString("utf8");
 }
 
-async function readJson(res) {
-  const text = await readTextCapped(res, GATEWAY_MAX_RESPONSE_BYTES);
+async function readJson(res, maxBytes = GATEWAY_MAX_RESPONSE_BYTES) {
+  const text = await readTextCapped(res, maxBytes);
   if (!text) return {};
   try {
     return JSON.parse(text);
@@ -248,7 +357,7 @@ async function ensureSandbox(accessToken, { signal, teamId } = {}) {
     body = await readJson(res);
   } catch (error) {
     assertGatewayActive(signal);
-    throw error;
+    throw wrapFetchError("EnsureSandBox", url, error);
   }
   assertGatewayActive(signal);
   if (!res.ok) {
@@ -275,7 +384,10 @@ async function ensureSandbox(accessToken, { signal, teamId } = {}) {
 export async function connectGateway({ signal, appSessionOptions } = {}) {
   assertGatewayActive(signal);
   const override = gatewayOverride();
-  if (override) return override;
+  if (override) {
+    reconnectStates.set(override, { override: true, generation: 0, pending: null });
+    return override;
+  }
   const fromApp = sessionFromApp(appSessionOptions);
   if (fromApp) {
     // Malformed account metadata disables reconnect, not the cached session.
@@ -332,10 +444,11 @@ async function refreshGateway(session, state, failedGeneration, signal) {
   assertGatewayActive(signal);
 }
 
-async function gatewayCall(session, method, body = {}, { signal, reconnected = false } = {}) {
+async function gatewayCall(session, method, body = {}, { signal, reconnected = false, maxResponseBytes } = {}) {
   assertGatewayActive(signal);
   const base = assertAllowedCredentialUrl(session.gatewayUrl, { kind: "gateway" });
   const url = base + "/api/" + method;
+  const maxBytes = maxResponseBytes ?? (method === "listAgents" ? LIST_AGENTS_MAX_RESPONSE_BYTES : GATEWAY_MAX_RESPONSE_BYTES);
   // Cancellation can abort read/auth preflights. Once a prompt request starts,
   // observe its actual receipt (or timeout) instead of losing certainty on stop.
   const prompt = method === "sendPrompt";
@@ -352,20 +465,20 @@ async function gatewayCall(session, method, body = {}, { signal, reconnected = f
   let res, data;
   try {
     res = await fetch(url, options);
-    data = await readJson(res);
+    data = await readJson(res, maxBytes);
   } catch (error) {
     if (!prompt) assertGatewayActive(signal);
-    throw error;
+    throw wrapFetchError(method, url, error);
   }
   if (!prompt) assertGatewayActive(signal);
   if (!res.ok) {
     if (
       !reconnected && READ_ONLY_METHODS.has(method) &&
       reconnectState && (reconnectState.accountKey || reconnectState.accessToken) &&
-      isHibernatedResponse(res.status, res.headers)
+      isReconnectableResponse(res.status, res.headers)
     ) {
       await refreshGateway(session, reconnectState, generation, signal);
-      return gatewayCall(session, method, body, { signal, reconnected: true });
+      return gatewayCall(session, method, body, { signal, reconnected: true, maxResponseBytes });
     }
     const detail = data.message || data.error || data.raw || res.statusText;
     const classified = classifyHttpFailure(method, res.status, res.headers, detail);
@@ -800,6 +913,9 @@ function detectDeviceTimeZone() {
 
 function resolveBackendCredentials(session, { appSessionOptions } = {}) {
   const state = reconnectStates.get(session);
+  if (state?.override || hasGatewayOverrideEnv()) {
+    return null;
+  }
   const effectiveAppOptions = appSessionOptions ?? state?.appSessionOptions;
   const envToken = accessTokenFromEnv();
   if (envToken) {
@@ -828,6 +944,13 @@ function resolveBackendCredentials(session, { appSessionOptions } = {}) {
 
 function isServerBotBoxRejection(error) {
   return error instanceof GatewayError && error.status === 409 && error.reason === "server-bot-unsupported";
+}
+
+function isDefinitiveSendBoxRefusal(error) {
+  return (
+    isServerBotBoxRejection(error) ||
+    (error instanceof GatewayError && error.status === 502 && error.reason === "sand-send-refused")
+  );
 }
 
 function assertNoServerRefusal(body, method) {
@@ -864,8 +987,15 @@ async function backendCall(credentials, method, payload = {}, { signal, timeZone
     body: JSON.stringify(payload),
   };
   assertGatewayActive(signal);
-  const res = await fetch(url, options);
-  const body = await readJson(res);
+  let res, body;
+  try {
+    res = await fetch(url, options);
+    body = await readJson(res);
+  } catch (error) {
+    if (!preserveDeadlineOnAbort) assertGatewayActive(signal);
+    throw wrapFetchError(method, url, error);
+  }
+  if (!preserveDeadlineOnAbort) assertGatewayActive(signal);
   if (!res.ok) {
     const detail = body.message || body.error || body.raw || res.statusText;
     const classified = classifyHttpFailure(method, res.status, res.headers, detail);
@@ -972,10 +1102,11 @@ export async function sendPrompt(session, ref, prompt, extra = {}) {
       try {
         data = await gatewayCall(session, "sendPrompt", body, { signal: extra.signal });
       } catch (boxErr) {
-        // HTTP 409 server-bot-unsupported is a definitive box-side rejection (message was not
-        // delivered). Route to backend SendGrokBotUserMessage with the same clientNonce when
-        // active Grok Bot account credentials or CURSOR_ACCESS_TOKEN are available.
-        if (boxErr instanceof GatewayError && boxErr.status === 409 && boxErr.reason === "server-bot-unsupported") {
+        // HTTP 409 server-bot-unsupported and HTTP 502 sand-send-refused are definitive
+        // box-side rejections (message was not delivered). Route to backend
+        // SendGrokBotUserMessage with the same clientNonce when active Grok Bot account
+        // credentials or CURSOR_ACCESS_TOKEN are available.
+        if (isDefinitiveSendBoxRefusal(boxErr)) {
           const creds = resolveBackendCredentials(session, { appSessionOptions: extra.appSessionOptions });
           if (creds) {
             data = await sendViaServer(creds);
@@ -1893,17 +2024,20 @@ export async function probeGateway({ signal, appSessionOptions, timeoutMs = PROB
       ...(error && typeof error === "object" && typeof error.reason === "string" ? { reason: error.reason } : {}),
       ...(error && typeof error === "object" && typeof error.status === "number" ? { status: error.status } : {}),
       ...(error && typeof error === "object" && typeof error.hint === "string" ? { hint: error.hint } : {}),
+      ...(error && typeof error === "object" && typeof error.causeSummary === "string" ? { causeSummary: error.causeSummary } : {}),
     };
   }
   const connectMs = Date.now() - connectStart;
 
   const healthStart = Date.now();
   let health;
+  let healthUrl = `${String(session.gatewayUrl || "").replace(/\/$/, "")}/health`;
   try {
     const base = assertAllowedCredentialUrl(session.gatewayUrl, { kind: "gateway" });
+    healthUrl = `${base}/health`;
     const headers = { ...requestHeaders(session) };
     delete headers["content-type"];
-    const res = await fetch(`${base}/health`, {
+    const res = await fetch(healthUrl, {
       method: "GET",
       redirect: "error",
       signal: probeDeadline(signal, timeoutMs),
@@ -1924,10 +2058,15 @@ export async function probeGateway({ signal, appSessionOptions, timeoutMs = PROB
       };
     }
   } catch (error) {
+    const wrapped = wrapFetchError("health", healthUrl, error);
     health = {
       ok: false,
       latencyMs: Date.now() - healthStart,
-      error: redactSecrets(error instanceof Error ? error.message : String(error)),
+      error: redactSecrets(wrapped instanceof Error ? wrapped.message : String(wrapped)),
+      ...(wrapped && typeof wrapped === "object" && typeof wrapped.code === "string" ? { code: wrapped.code } : {}),
+      ...(wrapped && typeof wrapped === "object" && typeof wrapped.reason === "string" ? { reason: wrapped.reason } : {}),
+      ...(wrapped && typeof wrapped === "object" && typeof wrapped.hint === "string" ? { hint: wrapped.hint } : {}),
+      ...(wrapped && typeof wrapped === "object" && typeof wrapped.causeSummary === "string" ? { causeSummary: wrapped.causeSummary } : {}),
     };
   }
 
@@ -1960,6 +2099,7 @@ export async function probeGateway({ signal, appSessionOptions, timeoutMs = PROB
       ...(error && typeof error === "object" && typeof error.reason === "string" ? { reason: error.reason } : {}),
       ...(error && typeof error === "object" && typeof error.status === "number" ? { status: error.status } : {}),
       ...(error && typeof error === "object" && typeof error.hint === "string" ? { hint: error.hint } : {}),
+      ...(error && typeof error === "object" && typeof error.causeSummary === "string" ? { causeSummary: error.causeSummary } : {}),
     };
   }
 

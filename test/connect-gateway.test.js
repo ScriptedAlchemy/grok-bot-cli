@@ -473,3 +473,110 @@ test("probeGateway runs read-only /health and listAgents checks with harness cou
     ["GET /health", "POST /api/listAgents"],
   );
 });
+
+test("connectGateway forwards EnsureSandBox gatewayPortToken as x-anyrun-port-token on subsequent calls", async (t) => {
+  const seenHeaders = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    const u = String(url);
+    if (u.endsWith("/EnsureSandBox")) {
+      return new Response(
+        JSON.stringify({
+          gatewayUrl: "http://127.0.0.1:1348",
+          gatewayToken: "gw-token-port",
+          gatewayHeaders: { "X-Anyrun-Network-Token": "net-token-port" },
+          gatewayPortToken: "port-token-xyz",
+        }),
+        { status: 200 },
+      );
+    }
+    seenHeaders.push(options.headers);
+    return new Response(JSON.stringify({ agents: [{ id: "b1", name: "Bot" }] }), { status: 200 });
+  });
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      CURSOR_ACCESS_TOKEN: "test-access-token",
+      CURSOR_API_BASE_URL: "http://127.0.0.1:1340",
+      GROK_BOT_GATEWAY_URL: null,
+      GROK_BOT_GATEWAY_TOKEN: null,
+      GROK_BOT_GATEWAY_HEADERS: null,
+    },
+    async () => {
+      const session = await connectGateway();
+      assert.equal(session.gatewayHeaders["x-anyrun-network-token"], "net-token-port");
+      assert.equal(session.gatewayHeaders["x-anyrun-port-token"], "port-token-xyz");
+      const agents = await listAgents(session);
+      assert.equal(agents.length, 1);
+      assert.equal(seenHeaders[0]["x-anyrun-port-token"], "port-token-xyz");
+      assert.equal(seenHeaders[0]["x-anyrun-network-token"], "net-token-port");
+    },
+  );
+});
+
+test("fetch failed preserves err.cause, step name, host, and redacted cause summary across EnsureSandBox, gatewayCall, and probeGateway", async (t) => {
+  const rootCause = Object.assign(
+    new Error("connect timeout with x-anyrun-port-token=secret-port-leak"),
+    { code: "UND_ERR_CONNECT_TIMEOUT" },
+  );
+  t.mock.method(globalThis, "fetch", async () => {
+    throw new TypeError("fetch failed", { cause: rootCause });
+  });
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      CURSOR_ACCESS_TOKEN: "test-access-token",
+      CURSOR_API_BASE_URL: "http://127.0.0.1:1340",
+      GROK_BOT_GATEWAY_URL: null,
+      GROK_BOT_GATEWAY_TOKEN: null,
+    },
+    async () => {
+      await assert.rejects(connectGateway(), (err) => {
+        assert.equal(err.name, "GatewayError");
+        assert.equal(err.method, "EnsureSandBox");
+        assert.equal(err.reason, "network-error");
+        assert.equal(err.code, "UND_ERR_CONNECT_TIMEOUT");
+        assert.equal(err.cause, rootCause);
+        assert.match(err.causeSummary, /UND_ERR_CONNECT_TIMEOUT/);
+        assert.match(err.message, /EnsureSandBox \(127\.0\.0\.1:1340\) failed: fetch failed/);
+        assert.match(err.message, /UND_ERR_CONNECT_TIMEOUT/);
+        assert.match(err.hint, /EnsureSandBox.*UND_ERR_CONNECT_TIMEOUT/);
+        assert.equal(err.message.includes("secret-port-leak"), false);
+        assert.equal(err.causeSummary.includes("secret-port-leak"), false);
+        return true;
+      });
+    },
+  );
+
+  const session = { gatewayUrl: "http://127.0.0.1:1341", gatewayToken: "tok" };
+  await assert.rejects(listAgents(session), (err) => {
+    assert.equal(err.name, "GatewayError");
+    assert.equal(err.method, "listAgents");
+    assert.equal(err.reason, "network-error");
+    assert.equal(err.code, "UND_ERR_CONNECT_TIMEOUT");
+    assert.equal(err.cause, rootCause);
+    assert.match(err.message, /listAgents \(127\.0\.0\.1:1341\) failed: fetch failed/);
+    return true;
+  });
+
+  await withEnv(
+    {
+      GROK_BOT_TEST: "1",
+      GROK_BOT_GATEWAY_URL: "http://127.0.0.1:1341",
+      GROK_BOT_GATEWAY_TOKEN: "tok",
+    },
+    async () => {
+      const probe = await probeGateway();
+      assert.equal(probe.ok, false);
+      assert.equal(probe.health.ok, false);
+      assert.equal(probe.health.reason, "network-error");
+      assert.equal(probe.health.code, "UND_ERR_CONNECT_TIMEOUT");
+      assert.match(probe.health.causeSummary, /UND_ERR_CONNECT_TIMEOUT/);
+      assert.equal(probe.listAgents.ok, false);
+      assert.equal(probe.listAgents.reason, "network-error");
+      assert.equal(probe.listAgents.code, "UND_ERR_CONNECT_TIMEOUT");
+      assert.match(probe.listAgents.causeSummary, /UND_ERR_CONNECT_TIMEOUT/);
+    },
+  );
+});

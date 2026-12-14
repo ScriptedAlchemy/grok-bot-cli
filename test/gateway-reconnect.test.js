@@ -67,10 +67,19 @@ function sleeping(headers = {}) {
   } });
 }
 
+function podNotFound(headers = {}) {
+  return new Response("The request could not be routed", { status: 404, headers: {
+    "x-anyrun-error-source": "anyrun-proxy",
+    "x-anyrun-failure-reason": "pod_not_found",
+    ...headers,
+  } });
+}
+
 function fresh() {
   return Response.json({
     gatewayUrl: "http://127.0.0.1:1342", gatewayToken: "new-gateway",
     gatewayHeaders: { "X-Anyrun-Network-Token": "new-route" },
+    gatewayPortToken: "new-port",
   });
 }
 
@@ -92,6 +101,7 @@ test("hibernated read refreshes active credentials, team and routing headers wit
     if (url.startsWith("http://127.0.0.1:1341/")) return sleeping();
     assert.equal(options.headers.authorization, "Bearer new-gateway");
     assert.equal(options.headers["x-anyrun-network-token"], "new-route");
+    assert.equal(options.headers["x-anyrun-port-token"], "new-port");
     assert.equal(options.body, "{}");
     return Response.json(roster);
   });
@@ -322,3 +332,76 @@ test("Windows active credentials use DPAPI and AES-GCM without selecting another
     unprotectData: () => { throw new Error("must reject account before DPAPI"); },
   }), { code: "ACCOUNT_CHANGED" });
 });
+
+test("404 pod_not_found read reconnects once via EnsureSandBox and forwards x-anyrun-port-token", async (t) => {
+  const f = fixture(t);
+  let ensures = 0;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.endsWith("/EnsureSandBox")) {
+      ensures++;
+      return fresh();
+    }
+    reads++;
+    if (url.startsWith("http://127.0.0.1:1341/")) return podNotFound();
+    assert.equal(options.headers.authorization, "Bearer new-gateway");
+    assert.equal(options.headers["x-anyrun-network-token"], "new-route");
+    assert.equal(options.headers["x-anyrun-port-token"], "new-port");
+    return Response.json(roster);
+  });
+  const session = await connectGateway(f);
+  assert.equal((await listAgents(session)).length, 1);
+  assert.equal(ensures, 1);
+  assert.equal(reads, 2);
+});
+
+test("404 pod_not_found without x-anyrun-error-source still reconnects once and stops on second 404", async (t) => {
+  const f = fixture(t);
+  let ensures = 0;
+  let reads = 0;
+  t.mock.method(globalThis, "fetch", async (url) => {
+    if (url.endsWith("/EnsureSandBox")) {
+      ensures++;
+      return fresh();
+    }
+    reads++;
+    return new Response("The request could not be routed", {
+      status: 404,
+      headers: { "x-anyrun-failure-reason": "pod_not_found" },
+    });
+  });
+  await assert.rejects(listAgents(await connectGateway(f)), { status: 404, reason: "gateway-not-found" });
+  assert.equal(ensures, 1);
+  assert.equal(reads, 2);
+});
+
+test("generic 404 without pod_not_found header never reconnects", async (t) => {
+  const f = fixture(t);
+  let calls = 0;
+  t.mock.method(globalThis, "fetch", async () => {
+    calls++;
+    return new Response("Not Found", { status: 404 });
+  });
+  await assert.rejects(listAgents(await connectGateway(f)), { status: 404 });
+  assert.equal(calls, 1);
+});
+
+for (const operation of ["sendPrompt", "createAgent"]) {
+  test(`${operation} is never replayed after 404 pod_not_found`, async (t) => {
+    const f = fixture(t);
+    let writes = 0, ensures = 0;
+    t.mock.method(globalThis, "fetch", async (url) => {
+      if (url.endsWith("/EnsureSandBox")) { ensures++; return fresh(); }
+      if (url.endsWith("/listAgents")) return Response.json(roster);
+      writes++;
+      return podNotFound();
+    });
+    const session = await connectGateway(f);
+    const work = operation === "sendPrompt"
+      ? sendPrompt(session, "Research", "synthetic test only")
+      : createAgent(session, { name: "synthetic test only" });
+    await assert.rejects(work, { status: 404 });
+    assert.equal(writes, 1);
+    assert.equal(ensures, 0);
+  });
+}
