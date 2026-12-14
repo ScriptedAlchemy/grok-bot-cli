@@ -27,6 +27,9 @@ export const grokSendSchema = z
     replyMode: z.enum(["auto", "manual"]).optional(),
     hop: z.number().int().min(0).optional(),
     correlationId: id.optional(),
+    clientNonce: z.string().trim().min(1).max(128).optional(),
+    replyTo: z.string().min(1).max(256).optional(),
+    verify: z.boolean().optional(),
     ...routeFields,
   })
   .strict();
@@ -119,7 +122,16 @@ export async function grokSendOperation(
   context?: AgentRequest,
 ) {
   const route = destination(input, input.bindingId ? undefined : context);
-  if (input.replyMode !== "manual" && (input.bindingId || route.codexThreadId))
+  if (input.replyMode !== "manual" && (input.bindingId || route.codexThreadId)) {
+    if (
+      input.replyTo !== undefined ||
+      input.clientNonce !== undefined ||
+      input.verify === true
+    ) {
+      throw Error(
+        'Managed relay does not support replyTo, clientNonce, or verify; omit them or pass replyMode: "manual" for direct sends.',
+      );
+    }
     return withRedactedErrors(() =>
       managedOperation(
         "sendToGrok",
@@ -135,6 +147,7 @@ export async function grokSendOperation(
         options(context),
       ),
     );
+  }
   if (input.replyMode === "auto")
     throw Error(
       "Automatic reply delivery requires a native Codex source, codexThreadId or bindingId",
@@ -149,15 +162,24 @@ export async function grokSendOperation(
     cwd: route.expectedCwd,
   });
   const sent = await withRedactedErrors(async () =>
-    sendPrompt(await connectGateway(), input.target, message),
+    sendPrompt(await connectGateway(), input.target, message, {
+      ...(input.clientNonce ? { clientNonce: input.clientNonce } : {}),
+      ...(input.replyTo ? { replyToId: input.replyTo } : {}),
+      ...(input.verify ? { verify: true } : {}),
+    }),
   );
   return {
     result: sent.result,
     target: summarizeTarget(sent.target),
     delivery: sent.delivery === "accepted" ? "accepted" : "unknown",
+    ...(typeof sent.clientNonce === "string"
+      ? { clientNonce: sent.clientNonce }
+      : {}),
+    ...(input.replyTo ? { replyTo: input.replyTo } : {}),
     ...(sent.delivery === "accepted" && typeof sent.messageId === "string"
       ? { messageId: sent.messageId }
       : {}),
+    ...(sent.verification ? { verification: sent.verification } : {}),
     replyRoute: {
       mode: "manual",
       reason: input.replyMode === "manual" ? "requested" : "source-unavailable",

@@ -24,6 +24,21 @@ export default defineTool(
             'Explicit chain hop count, refused at the configured bound.',
         },
         correlationId: { type: 'string' },
+        clientNonce: {
+          type: 'string',
+          description:
+            'Caller-supplied idempotency nonce (reused only on explicit retry; never auto-resent; manual/direct sends only).',
+        },
+        replyTo: {
+          type: 'string',
+          description:
+            'Prior message id this send replies to (manual/direct sends only).',
+        },
+        verify: {
+          type: 'boolean',
+          description:
+            'Verify uncertain delivery against server send status or thread tail using clientNonce without resending (manual/direct sends only).',
+        },
         target: {
           type: 'string',
         },

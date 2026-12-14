@@ -10,7 +10,7 @@ const { StdioClientTransport } = await import(sdk.resolve('@modelcontextprotocol
 const config = JSON.parse(await readFile(new URL('../artifact/.mcp.json', import.meta.url), 'utf8'));
 const entry = config.mcpServers['grok-bot'].args[0].replace('${CLAUDE_PLUGIN_ROOT}', resolve('artifact'));
 const codex = ['codex_new', 'codex_send', 'codex_threads', 'codex_wait', 'codex_watch', 'gbot_codex_respond'];
-const grok = ['gbot_send', 'gbot_thread', 'gbot_grok_approvals', 'gbot_grok_respond'];
+const grok = ['gbot_bots_list', 'gbot_doctor', 'gbot_send', 'gbot_thread', 'gbot_wait', 'gbot_grok_approvals', 'gbot_grok_respond'];
 const shared = [
   'chatgpt_desktop_list_hosts',
   'chatgpt_desktop_list_threads',

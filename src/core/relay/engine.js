@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { openRelayState, relayId } from "./state.js";
@@ -15,6 +16,7 @@ import { createIntake } from "./intake.js";
 import { withCodexSender } from "../sender-prefix.js";
 import { createCompletion } from "./completion.js";
 import { errorDetail } from "./detail.js";
+import { grokBotGatewayDescriptorPath } from "../app-session.js";
 import {
   connectGateway,
   resolveRef,
@@ -22,18 +24,126 @@ import {
   sendPrompt,
 } from "../gateway.js";
 
-function createGateway() {
-  return {
-    resolve: async (ref) => resolveRef(await connectGateway(), ref),
-    tail: async (id) => getTranscriptTail(await connectGateway(), id, 200),
-    send: async (id, text, extra) =>
-      sendPrompt(
-        await connectGateway({ signal: extra.signal }),
-        id,
-        text,
-        extra,
-      ),
+function readDescriptorMtimeMs() {
+  try {
+    return statSync(grokBotGatewayDescriptorPath()).mtimeMs;
+  } catch {
+    return null;
+  }
+}
+
+function readAuthFingerprint(descriptorMtimeMs, env = process.env) {
+  return JSON.stringify([
+    descriptorMtimeMs(),
+    env.GROK_BOT_GATEWAY_URL ?? "",
+    env.GROK_BOT_GATEWAY_TOKEN ?? "",
+    env.GROK_BOT_GATEWAY_HEADERS ?? "",
+    env.CURSOR_ACCESS_TOKEN ?? "",
+    env.CURSOR_API_BASE_URL ?? "",
+  ]);
+}
+
+/**
+ * Reuse cached gateway sessions across relay ticks and sends so keychain/PBKDF2 is not
+ * re-executed every poll and in-memory EnsureSandBox route refreshes (keyed by session
+ * in gateway.js) are preserved. Read/poll and send lanes cache independently so a
+ * background poll cannot swallow a first-send auth preflight signal boundary, while both
+ * lanes invalidate automatically on gateway-descriptor.json mtime changes, gateway auth
+ * env changes, or 401/403 responses.
+ */
+export function createRelayGateway({
+  connect = connectGateway,
+  descriptorMtimeMs = readDescriptorMtimeMs,
+  env = process.env,
+  resolve = resolveRef,
+  tail = getTranscriptTail,
+  send = sendPrompt,
+} = {}) {
+  const createSlot = () => ({
+    session: null,
+    fingerprint: null,
+    pending: null,
+    pendingFingerprint: null,
+  });
+  const readSlot = createSlot();
+  const sendSlot = createSlot();
+
+  const invalidateSlot = (slot, session) => {
+    if (!session || slot.session === session) {
+      slot.session = null;
+      slot.fingerprint = null;
+    }
   };
+
+  async function getSession(slot, { signal } = {}) {
+    const fingerprint = readAuthFingerprint(descriptorMtimeMs, env);
+    if (slot.session && fingerprint === slot.fingerprint) {
+      return slot.session;
+    }
+    if (slot.session && fingerprint !== slot.fingerprint) {
+      invalidateSlot(slot, slot.session);
+    }
+    // Caller-scoped abort signals (e.g. per-binding send cancellation) must not be
+    // coupled to another caller's shared connect promise.
+    if (signal) {
+      const session = await connect({ signal });
+      if (readAuthFingerprint(descriptorMtimeMs, env) === fingerprint) {
+        slot.session = session;
+        slot.fingerprint = fingerprint;
+      }
+      return session;
+    }
+    if (!slot.pending || slot.pendingFingerprint !== fingerprint) {
+      slot.pendingFingerprint = fingerprint;
+      const promise = Promise.resolve()
+        .then(() => connect({}))
+        .then((session) => {
+          if (readAuthFingerprint(descriptorMtimeMs, env) === fingerprint) {
+            slot.session = session;
+            slot.fingerprint = fingerprint;
+          }
+          return session;
+        })
+        .finally(() => {
+          if (slot.pending === promise) {
+            slot.pending = null;
+            slot.pendingFingerprint = null;
+          }
+        });
+      slot.pending = promise;
+    }
+    return slot.pending;
+  }
+
+  async function runWithSession(slot, fn, { signal } = {}) {
+    const session = await getSession(slot, { signal });
+    try {
+      return await fn(session);
+    } catch (error) {
+      if (error && (error.status === 401 || error.status === 403)) {
+        invalidateSlot(readSlot, session);
+        invalidateSlot(sendSlot, session);
+      }
+      throw error;
+    }
+  }
+
+  return {
+    resolve: (ref) => runWithSession(readSlot, (session) => resolve(session, ref)),
+    tail: (id) => runWithSession(readSlot, (session) => tail(session, id, 200)),
+    send: (id, text, extra = {}) =>
+      runWithSession(sendSlot, (session) => send(session, id, text, extra), {
+        signal: extra.signal,
+      }),
+    invalidate: () => {
+      invalidateSlot(readSlot, null);
+      invalidateSlot(sendSlot, null);
+    },
+  };
+}
+
+function createGateway() {
+  return createRelayGateway();
 }
 /** Core owns policy and durable intents; its caller must hold the single-worker lock. */
 export async function openRelayEngine({

@@ -36,6 +36,15 @@ export const AVATAR_SHAPES = [
   "cloud",
   "teardrop",
   "leaf",
+  "square",
+  "sparkle",
+  "clover",
+  "flower",
+  "heart",
+  "house",
+  "star",
+  "pumpkin",
+  "turkey",
 ];
 
 export const AVATAR_COLORS = [
@@ -44,6 +53,7 @@ export const AVATAR_COLORS = [
   "red",
   "orange",
   "yellow",
+  "lemon",
   "green",
   "cyan",
   "blue",

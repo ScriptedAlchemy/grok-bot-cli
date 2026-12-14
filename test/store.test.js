@@ -136,3 +136,17 @@ test("update settings merge preserves extra keys", async () => {
     assert.equal(raw.prLinkStyle, "short");
   });
 });
+
+test("accepts Desktop 1.11.1 avatar shapes and colors", async () => {
+  await withRoot((root) => {
+    const a = createAgent(root, {
+      name: "Sparkly",
+      avatarShape: "sparkle",
+      avatarColor: "lemon",
+    });
+    assert.equal(a.avatarShape, "sparkle");
+    assert.equal(a.avatarColor, "lemon");
+    const updated = updateAgent(root, a.id, { avatarShape: "turkey" });
+    assert.equal(updated.avatarShape, "turkey");
+  });
+});

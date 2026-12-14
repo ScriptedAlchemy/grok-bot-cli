@@ -1,12 +1,17 @@
 import assert from "node:assert/strict";
+import childProcess from "node:child_process";
 import crypto from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 
 import {
+  GATEWAY_DESCRIPTOR_TTL_MS,
+  KEYCHAIN_TIMEOUT_MS,
   hasGrokBotAppCredentials,
+  inspectGrokBotAppCredentials,
   loadGrokBotAppCredentials,
   grokBotAppVersion,
   decryptSafeStorageString,
@@ -97,14 +102,15 @@ test("loads the signed-in Grok Bot gateway without manual tokens", () => {
   });
 });
 
-for (const version of [2, 3]) {
+for (const version of [2, 3, 4]) {
   test(`loads a version ${version} Grok Bot gateway entry`, () => {
+    const savedAtMs = Date.now() - 60_000;
     const home = writeWrappedDescriptor({
       version,
       entries: {
         primary: {
           encrypted: ENCRYPTED_DESCRIPTOR,
-          savedAtMs: 1_787_000_000_000,
+          savedAtMs,
         },
       },
     });
@@ -124,7 +130,15 @@ for (const version of [2, 3]) {
       platform: "darwin",
       home,
       getKeychainPassword: () => "demo-password",
-    }), { present: true, usable: true });
+    }), {
+      present: true,
+      usable: true,
+      path: grokBotGatewayDescriptorPath(home, "darwin"),
+      version,
+      entryCount: 1,
+      savedAtMs,
+      savedAt: new Date(savedAtMs).toISOString(),
+    });
   });
 
   test(`rejects a version ${version} descriptor with no entries`, () => {
@@ -193,7 +207,7 @@ for (const version of [2, 3]) {
 
 test("rejects an unsupported gateway descriptor version", () => {
   const home = writeWrappedDescriptor({
-    version: 4,
+    version: 5,
     encrypted: ENCRYPTED_DESCRIPTOR,
   });
 
@@ -206,7 +220,7 @@ test("rejects an unsupported gateway descriptor version", () => {
     (error) => {
       assert.equal(error.name, "GrokBotGatewaySessionError");
       assert.equal(error.code, "UNSUPPORTED_VERSION");
-      assert.match(error.message, /unsupported .*gateway descriptor version 4/i);
+      assert.match(error.message, /unsupported .*gateway descriptor version 5/i);
       return true;
     },
   );
@@ -245,9 +259,14 @@ test("reports a present but unusable Grok Bot app session", () => {
   assert.deepEqual(status, {
     present: true,
     usable: false,
+    path: grokBotGatewayDescriptorPath(home, "darwin"),
+    version: 2,
+    entryCount: 0,
     code: "EMPTY_ENTRIES",
     error: "Grok Bot gateway descriptor has no saved gateway entries.",
+    hint: status.hint,
   });
+  assert.match(status.hint, /box sleeps|gateway-descriptor\.json/i);
 });
 
 function encryptLinuxSafeStorage(clear, prefix, password) {
@@ -395,10 +414,11 @@ test("loads the signed-in Grok Bot gateway on Windows", () => {
 });
 
 test("loads a version 3 Windows descriptor through the DPAPI key provider", () => {
+  const savedAtMs = Date.now() - 60_000;
   const appData = writeWindowsAppData(WINDOWS_LOCAL_STATE, undefined, {
     version: 3,
     entries: {
-      primary: { encrypted: WINDOWS_ENCRYPTED_DESCRIPTOR, savedAtMs: 1_791_320_229_049 },
+      primary: { encrypted: WINDOWS_ENCRYPTED_DESCRIPTOR, savedAtMs },
     },
   });
   let keyReads = 0;
@@ -422,9 +442,10 @@ test("loads a version 3 Windows descriptor through the DPAPI key provider", () =
 });
 
 test("reports a version 3 Windows app session as usable", () => {
+  const savedAtMs = Date.now() - 60_000;
   const appData = writeWindowsAppData(WINDOWS_LOCAL_STATE, undefined, {
     version: 3,
-    entries: { primary: { encrypted: WINDOWS_ENCRYPTED_DESCRIPTOR, savedAtMs: 1 } },
+    entries: { primary: { encrypted: WINDOWS_ENCRYPTED_DESCRIPTOR, savedAtMs } },
   });
 
   assert.deepEqual(inspectGrokBotGatewaySession({
@@ -432,7 +453,15 @@ test("reports a version 3 Windows app session as usable", () => {
     home: "/tmp/unused",
     appData,
     unprotectData: unprotectDemoKey,
-  }), { present: true, usable: true });
+  }), {
+    present: true,
+    usable: true,
+    path: grokBotGatewayDescriptorPath("/tmp/unused", "win32", { APPDATA: appData }),
+    version: 3,
+    entryCount: 1,
+    savedAtMs,
+    savedAt: new Date(savedAtMs).toISOString(),
+  });
 });
 
 for (const [label, entries, code] of [
@@ -460,7 +489,7 @@ test("rejects a version 3 Windows descriptor with a tampered authentication tag"
   tampered[tampered.length - 1] ^= 1;
   const appData = writeWindowsAppData(WINDOWS_LOCAL_STATE, undefined, {
     version: 3,
-    entries: { primary: { encrypted: tampered.toString("base64"), savedAtMs: 1 } },
+    entries: { primary: { encrypted: tampered.toString("base64"), savedAtMs: Date.now() } },
   });
 
   const status = inspectGrokBotGatewaySession({
@@ -502,9 +531,14 @@ test("reports a Windows app session without a Safe Storage key", () => {
   assert.deepEqual(status, {
     present: true,
     usable: false,
+    path: grokBotGatewayDescriptorPath("/tmp/unused", "win32", { APPDATA: appData }),
+    version: 2,
+    entryCount: 1,
     code: "MISSING_SAFE_STORAGE_KEY",
     error: "Grok Bot Local State has no Safe Storage key.",
+    hint: status.hint,
   });
+  assert.match(status.hint, /Safe Storage key/i);
 });
 
 function writeActiveAccount(active = "selected", version = 1) {
@@ -608,4 +642,291 @@ test("detects installed macOS app version instead of a fixed backend version", (
   writeFileSync(join(dir, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>0.68.1</string></dict></plist>`);
   if (process.platform === "darwin") assert.equal(grokBotAppVersion({ home, platform: "darwin" }), "0.68.1");
   assert.equal(grokBotAppVersion({ home, platform: "linux" }), null);
+});
+
+test("inspectGrokBotGatewaySession classifies missing descriptor, unsupported platform, and unsupported version", () => {
+  const emptyHome = mkdtempSync(join(tmpdir(), "gbot-missing-"));
+  const missing = inspectGrokBotGatewaySession({ platform: "linux", home: emptyHome, env: {} });
+  assert.equal(missing.present, false);
+  assert.equal(missing.usable, false);
+  assert.equal(missing.code, "MISSING_DESCRIPTOR");
+  assert.equal(missing.path, grokBotGatewayDescriptorPath(emptyHome, "linux", {}));
+  assert.match(missing.hint, /box sleeps|CURSOR_ACCESS_TOKEN/i);
+
+  const unsupportedPlatform = inspectGrokBotGatewaySession({ platform: "freebsd", home: emptyHome, env: {} });
+  assert.equal(unsupportedPlatform.present, false);
+  assert.equal(unsupportedPlatform.usable, false);
+  assert.equal(unsupportedPlatform.code, "UNSUPPORTED_PLATFORM");
+  assert.match(unsupportedPlatform.hint, /macOS, Linux, and Windows/i);
+
+  const v5Home = writeWrappedDescriptor({ version: 5, entries: { only: { encrypted: ENCRYPTED_DESCRIPTOR, savedAtMs: 1_790_000_000_000 } } });
+  const v5 = inspectGrokBotGatewaySession({ platform: "darwin", home: v5Home, getKeychainPassword: () => "demo-password" });
+  assert.equal(v5.present, true);
+  assert.equal(v5.usable, false);
+  assert.equal(v5.code, "UNSUPPORTED_VERSION");
+  assert.equal(v5.version, 5);
+  assert.equal(v5.entryCount, 1);
+  assert.equal(v5.savedAtMs, 1_790_000_000_000);
+  assert.equal(v5.savedAt, new Date(1_790_000_000_000).toISOString());
+  assert.match(v5.hint, /Upgrade grok-bot-cli.*version 5/i);
+});
+
+test("inspectGrokBotAppCredentials classifies missing, inactive, unsupported, corrupt, and usable credentials without leaking secrets", () => {
+  const emptyHome = mkdtempSync(join(tmpdir(), "gbot-creds-empty-"));
+  const missing = inspectGrokBotAppCredentials({ platform: "linux", home: emptyHome, env: {} });
+  assert.equal(missing.present, false);
+  assert.equal(missing.usable, false);
+  assert.equal(missing.code, "MISSING_CREDENTIALS_FILE");
+
+  const activeOpts = writeActiveAccount("selected", 1);
+  const usable = inspectGrokBotAppCredentials(activeOpts);
+  assert.equal(usable.present, true);
+  assert.equal(usable.usable, true);
+  assert.equal(JSON.stringify(usable).includes("selected-token"), false);
+  assert.equal(JSON.stringify(usable).includes("selected"), false);
+
+  const inactive = inspectGrokBotAppCredentials(writeActiveAccount(null, 1));
+  assert.equal(inactive.present, true);
+  assert.equal(inactive.usable, false);
+  assert.equal(inactive.code, "NO_ACTIVE_ACCOUNT");
+
+  const unsupported = inspectGrokBotAppCredentials(writeActiveAccount("selected", 9));
+  assert.equal(unsupported.present, true);
+  assert.equal(unsupported.usable, false);
+  assert.equal(unsupported.code, "UNSUPPORTED_CREDENTIALS");
+  assert.equal(unsupported.version, 9);
+
+  const corruptHome = mkdtempSync(join(tmpdir(), "gbot-creds-corrupt-"));
+  const dir = join(corruptHome, ".config/Grok Bot");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "sand-secrets.json"), "{broken");
+  const corrupt = inspectGrokBotAppCredentials({ platform: "linux", home: corruptHome, env: {} });
+  assert.equal(corrupt.present, true);
+  assert.equal(corrupt.usable, false);
+  assert.equal(corrupt.code, "CORRUPT_CREDENTIALS");
+});
+
+test("enforces 7-day savedAtMs TTL before touching keychain and respects authorizationRefreshAtMs", () => {
+  const nowMs = 1_800_000_000_000;
+  const expiredSavedAtMs = nowMs - GATEWAY_DESCRIPTOR_TTL_MS - 1000;
+  const expiredHome = writeWrappedDescriptor({
+    version: 4,
+    entries: {
+      primary: { encrypted: ENCRYPTED_DESCRIPTOR, savedAtMs: expiredSavedAtMs },
+    },
+  });
+
+  assert.throws(
+    () => loadGrokBotGatewaySession({
+      platform: "darwin",
+      home: expiredHome,
+      nowMs,
+      getKeychainPassword: () => assert.fail("Expired savedAtMs must not touch keychain"),
+    }),
+    (error) => {
+      assert.equal(error.code, "EXPIRED_DESCRIPTOR");
+      assert.equal(error.stale, true);
+      assert.equal(error.ageMs, GATEWAY_DESCRIPTOR_TTL_MS + 1000);
+      return true;
+    },
+  );
+
+  const inspectedExpired = inspectGrokBotGatewaySession({
+    platform: "darwin",
+    home: expiredHome,
+    nowMs,
+    getKeychainPassword: () => assert.fail("Expired savedAtMs must not touch keychain"),
+  });
+  assert.equal(inspectedExpired.usable, false);
+  assert.equal(inspectedExpired.stale, true);
+  assert.equal(inspectedExpired.code, "EXPIRED_DESCRIPTOR");
+  assert.equal(inspectedExpired.ageMs, GATEWAY_DESCRIPTOR_TTL_MS + 1000);
+  assert.match(inspectedExpired.hint, /stale\/expired/i);
+
+  const authExpiredHome = mkdtempSync(join(tmpdir(), "gbot-auth-refresh-"));
+  const authRefreshAtMs = nowMs - 5_000;
+  const descriptorPath = grokBotGatewayDescriptorPath(authExpiredHome, "linux", {});
+  mkdirSync(dirname(descriptorPath), { recursive: true });
+  writeFileSync(
+    descriptorPath,
+    JSON.stringify({
+      version: 4,
+      entries: {
+        primary: {
+          savedAtMs: nowMs - 10_000,
+          encrypted: encryptLinuxSafeStorage(
+            JSON.stringify({
+              baseUrl: "https://box.example",
+              token: "gw-token",
+              authorizationRefreshAtMs: authRefreshAtMs,
+            }),
+            "v10",
+            "peanuts",
+          ),
+        },
+      },
+    }),
+  );
+
+  const inspectedAuthExpired = inspectGrokBotGatewaySession({
+    platform: "linux",
+    home: authExpiredHome,
+    env: {},
+    nowMs,
+  });
+  assert.equal(inspectedAuthExpired.usable, false);
+  assert.equal(inspectedAuthExpired.stale, true);
+  assert.equal(inspectedAuthExpired.code, "EXPIRED_DESCRIPTOR");
+  assert.equal(inspectedAuthExpired.authorizationRefreshAtMs, authRefreshAtMs);
+  assert.equal(inspectedAuthExpired.authorizationRefreshAt, new Date(authRefreshAtMs).toISOString());
+
+  // When nowMs is before authorizationRefreshAtMs, descriptor is usable.
+  const validSession = loadGrokBotGatewaySession({
+    platform: "linux",
+    home: authExpiredHome,
+    env: {},
+    nowMs: authRefreshAtMs - 1_000,
+  });
+  assert.equal(validSession.gatewayUrl, "https://box.example");
+});
+
+test("multi-account descriptor selects matching entry by active accountScope (accountKey and accountKey:teamId)", () => {
+  const nowMs = Date.now();
+  const home = mkdtempSync(join(tmpdir(), "gbot-multi-acct-"));
+  const dir = join(home, ".config/Grok Bot");
+  mkdirSync(dir, { recursive: true });
+
+  const encRoute = (url) => encryptLinuxSafeStorage(JSON.stringify({ baseUrl: url, token: "tok" }), "v10", "peanuts");
+  writeFileSync(
+    join(dir, "gateway-descriptor.json"),
+    JSON.stringify({
+      version: 4,
+      entries: {
+        "acct-a": { encrypted: encRoute("https://a.example"), savedAtMs: nowMs },
+        "acct-b": { encrypted: encRoute("https://b.example"), savedAtMs: nowMs },
+      },
+    }),
+  );
+  writeFileSync(
+    join(dir, "sand-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      "cursor-accounts": JSON.stringify({
+        active: "acct-b",
+        accounts: {
+          "acct-a": { "cursor-access-token": encryptLinuxSafeStorage("tok-a", "v10", "peanuts") },
+          "acct-b": { "cursor-access-token": encryptLinuxSafeStorage("tok-b", "v10", "peanuts") },
+        },
+      }),
+    }),
+  );
+
+  const matched = loadGrokBotGatewaySession({ platform: "linux", home, env: {}, nowMs });
+  assert.equal(matched.gatewayUrl, "https://b.example");
+
+  // Explicit accountScope selects the requested entry.
+  const explicit = loadGrokBotGatewaySession({ platform: "linux", home, env: {}, nowMs, accountScope: "acct-a" });
+  assert.equal(explicit.gatewayUrl, "https://a.example");
+
+  // Team-scoped entries match active accountKey + decrypted teamId.
+  writeFileSync(
+    join(dir, "gateway-descriptor.json"),
+    JSON.stringify({
+      version: 4,
+      entries: {
+        "acct-b:10": { encrypted: encRoute("https://team10.example"), savedAtMs: nowMs },
+        "acct-b:42": { encrypted: encRoute("https://team42.example"), savedAtMs: nowMs },
+      },
+    }),
+  );
+  writeFileSync(
+    join(dir, "sand-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      "cursor-accounts": JSON.stringify({
+        active: "acct-b",
+        accounts: {
+          "acct-b": {
+            "cursor-access-token": encryptLinuxSafeStorage("tok-b", "v10", "peanuts"),
+            "cursor-selected-team-id": encryptLinuxSafeStorage("42", "v10", "peanuts"),
+          },
+        },
+      }),
+    }),
+  );
+  const teamMatched = loadGrokBotGatewaySession({ platform: "linux", home, env: {}, nowMs });
+  assert.equal(teamMatched.gatewayUrl, "https://team42.example");
+
+  // Unmatched active account fails closed with AMBIGUOUS_ENTRIES (never guesses).
+  writeFileSync(
+    join(dir, "sand-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      "cursor-accounts": JSON.stringify({
+        active: "acct-c",
+        accounts: {
+          "acct-c": { "cursor-access-token": encryptLinuxSafeStorage("tok-c", "v10", "peanuts") },
+        },
+      }),
+    }),
+  );
+  assert.throws(
+    () => loadGrokBotGatewaySession({ platform: "linux", home, env: {}, nowMs }),
+    { code: "AMBIGUOUS_ENTRIES" },
+  );
+});
+
+test("loadGrokBotAppCredentials reads keychain password once for token and teamId", () => {
+  const home = mkdtempSync(join(tmpdir(), "gbot-single-keychain-"));
+  const dir = join(home, ".config/Grok Bot");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(
+    join(dir, "sand-secrets.json"),
+    JSON.stringify({
+      version: 1,
+      "cursor-accounts": JSON.stringify({
+        active: "acct-1",
+        accounts: {
+          "acct-1": {
+            "cursor-access-token": encryptLinuxSafeStorage("v11-token", "v11", "secret-pw"),
+            "cursor-selected-team-id": encryptLinuxSafeStorage("77", "v11", "secret-pw"),
+          },
+        },
+      }),
+    }),
+  );
+  let reads = 0;
+  const creds = loadGrokBotAppCredentials({
+    platform: "linux",
+    home,
+    env: {},
+    getKeychainPassword: () => {
+      reads += 1;
+      return "secret-pw";
+    },
+  });
+  assert.equal(reads, 1, "must cache keychain password across token and teamId decryptions");
+  assert.deepEqual(creds, { accessToken: "v11-token", accountKey: "acct-1", teamId: "77" });
+});
+
+test("keychain subprocess calls pass bounded timeout and classify ETIMEDOUT as KEYCHAIN_TIMEOUT", (t) => {
+  const home = writeLinuxDescriptor(encryptLinuxSafeStorage(LINUX_DESCRIPTOR, "v11", "keyring-password"));
+  const seenTimeouts = [];
+  t.mock.method(childProcess, "execFileSync", (_file, _args, options) => {
+    seenTimeouts.push(options?.timeout);
+    const err = new Error("ETIMEDOUT");
+    err.code = "ETIMEDOUT";
+    throw err;
+  });
+  syncBuiltinESMExports();
+  t.after(() => {
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+  });
+
+  const inspected = inspectGrokBotGatewaySession({ platform: "linux", home, env: {} });
+  assert.deepEqual(seenTimeouts, [KEYCHAIN_TIMEOUT_MS]);
+  assert.equal(inspected.usable, false);
+  assert.equal(inspected.code, "KEYCHAIN_TIMEOUT");
+  assert.match(inspected.hint, /keyring|CURSOR_ACCESS_TOKEN/i);
 });

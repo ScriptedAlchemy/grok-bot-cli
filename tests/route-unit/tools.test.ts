@@ -18,9 +18,9 @@ interface GatewayCall {
 
 const roster = {
   agents: [
-    { id: 'bot-1', isGroup: false, name: 'General' },
+    { id: 'bot-1', isGroup: false, name: 'General', harness: 'temporal' },
     { id: 'grp-1', memberAgentIds: ['bot-1'], name: 'Launch' },
-    { id: 'bot-2', isGroup: false, name: 'Varied' },
+    { id: 'bot-2', isGroup: false, name: 'Varied', harness: 'box' },
     { id: 'bot-3', isGroup: false, name: 'Proxy' },
     { id: 'bot-4', isGroup: false, name: 'Odd' },
     { id: 'bot-5', isGroup: false, name: 'Noreceipt' },
@@ -72,7 +72,9 @@ const transcripts: Record<string, unknown> = {
   },
 };
 const responses: Record<string, (body: Record<string, unknown>) => [number, unknown]> = {
+  getAgentThread: (body) => [200, transcripts[`root:${String(body.rootId)}`] ?? { entries: [] }],
   getAgentTranscriptTail: (body) => [200, transcripts[String(body.id)]],
+  health: () => [200, { ok: true }],
   resolveAutoReviewApproval: () => [200, {}],
   resolveLocalToolPermission: () => [200, {}],
   listAgents: () => [200, roster],
@@ -103,8 +105,10 @@ const readBody = (req: IncomingMessage): Promise<string> =>
 
 beforeAll(async () => {
   server = createServer(async (req, res) => {
-    const method = (req.url ?? '').replace(/^\/api\//u, '');
-    const body = JSON.parse(await readBody(req)) as Record<string, unknown>;
+    const rawUrl = req.url ?? '';
+    const method = rawUrl === '/health' ? 'health' : rawUrl.replace(/^\/api\//u, '');
+    const rawBody = await readBody(req);
+    const body = rawBody ? (JSON.parse(rawBody) as Record<string, unknown>) : {};
     calls.push({ authorization: req.headers.authorization, body, method });
     const [status, payload] = responses[method]?.(body) ?? [404, { error: 'unknown method ' + method }];
     res.writeHead(status, { 'content-type': 'application/json' });
@@ -133,7 +137,7 @@ beforeEach(() => {
 describe('grok-bot MCP server', () => {
   it('registers messaging, conversation and managed bridge tools', async () => {
     const surface = await listMcpSurface({ server: 'grok-bot' });
-    expect([...surface.tools].sort()).toEqual(['chatgpt_desktop_list_hosts', 'chatgpt_desktop_list_threads', 'chatgpt_desktop_open_thread', 'chatgpt_desktop_read_thread', 'chatgpt_desktop_search_threads', 'chatgpt_desktop_send', 'chatgpt_desktop_status', 'chatgpt_desktop_wait_reply', 'claude_send', 'codex_new', 'codex_send', 'codex_threads', 'codex_wait', 'codex_watch', 'gbot_bridge_start', 'gbot_bridge_status', 'gbot_bridge_stop', 'gbot_codex_respond', 'gbot_grok_approvals', 'gbot_grok_respond', 'gbot_send', 'gbot_thread']);
+    expect([...surface.tools].sort()).toEqual(['chatgpt_desktop_list_hosts', 'chatgpt_desktop_list_threads', 'chatgpt_desktop_open_thread', 'chatgpt_desktop_read_thread', 'chatgpt_desktop_search_threads', 'chatgpt_desktop_send', 'chatgpt_desktop_status', 'chatgpt_desktop_wait_reply', 'claude_send', 'codex_new', 'codex_send', 'codex_threads', 'codex_wait', 'codex_watch', 'gbot_bots_list', 'gbot_bridge_start', 'gbot_bridge_status', 'gbot_bridge_stop', 'gbot_codex_respond', 'gbot_doctor', 'gbot_grok_approvals', 'gbot_grok_respond', 'gbot_send', 'gbot_thread', 'gbot_wait']);
   });
 
   it('lists and responds to an exact current Grok approval through the native API', async () => {
@@ -191,6 +195,7 @@ describe('grok-bot MCP server', () => {
     });
     expect(result.isError).toBe(false);
     expect(result.structuredContent).toEqual({
+      clientNonce: expect.any(String),
       delivery: 'accepted',
       replyRoute: { mode: 'manual', reason: 'source-unavailable' },
       messageId: 'm-1',
@@ -215,6 +220,7 @@ describe('grok-bot MCP server', () => {
       cursor: 't3',
       entryCount: 3,
       gapReset: false,
+      nextBeforeSeq: 9,
       summary: '3 entries',
     });
     expect(calls[1]).toMatchObject({ body: { id: 'grp-1', limit: 3 }, method: 'getAgentTranscriptTail' });
@@ -237,6 +243,7 @@ describe('grok-bot MCP server', () => {
         { id: 't3', kind: 'tool-call', text: '', truncated: false, fullLength: 0 },
       ],
       gapReset: false,
+      nextBeforeSeq: 9,
       summary: '3 entries',
     });
     expect(contentText(full.content)).toBe('3 entries');
@@ -369,6 +376,7 @@ describe('grok-bot MCP server', () => {
     });
     expect(result.isError).toBe(false);
     expect(result.structuredContent).toEqual({
+      clientNonce: expect.any(String),
       delivery: 'unknown',
       replyRoute: { mode: 'manual', reason: 'source-unavailable' },
       result: { ok: true },
@@ -475,6 +483,7 @@ describe('grok-bot MCP server', () => {
       server: 'grok-bot',
     });
     expect(local.structuredContent).toEqual({
+      clientNonce: expect.any(String),
       delivery: 'accepted',
       replyRoute: { mode: 'manual', reason: 'source-unavailable' },
       messageId: 'm-1',
@@ -503,5 +512,150 @@ describe('grok-bot MCP server', () => {
     expect(text).toContain('--when-busy queue is not available');
     expect(text).toContain('Omit --when-busy');
     expect(text).toContain('steer');
+  });
+
+  it('gbot_bots_list lists bots and groups with harness and kind filtering', async () => {
+    const all = await invokeMcpTool('gbot_bots_list', { input: {}, server: 'grok-bot' });
+    expect(all.isError).toBe(false);
+    const allDoc = all.structuredContent as { count: number; items: { id: string; kind: string; harness?: string; members?: string[] }[] };
+    expect(allDoc.count).toBe(9);
+    expect(allDoc.items.find((i) => i.id === 'bot-1')).toMatchObject({ kind: 'bot', harness: 'temporal' });
+    expect(allDoc.items.find((i) => i.id === 'grp-1')).toMatchObject({ kind: 'group', members: ['bot-1'] });
+
+    const groups = await invokeMcpTool('gbot_bots_list', { input: { kind: 'group' }, server: 'grok-bot' });
+    expect(groups.isError).toBe(false);
+    expect(groups.structuredContent).toMatchObject({ count: 1, items: [{ id: 'grp-1', kind: 'group' }] });
+
+    const bots = await invokeMcpTool('gbot_bots_list', { input: { kind: 'bot' }, server: 'grok-bot' });
+    expect(bots.isError).toBe(false);
+    expect((bots.structuredContent as { count: number; items: { kind: string }[] }).items.every((i) => i.kind === 'bot')).toBe(true);
+  });
+
+  it('gbot_doctor reports auth sources and supports read-only probe', async () => {
+    const offline = await invokeMcpTool('gbot_doctor', { input: {}, server: 'grok-bot' });
+    expect(offline.isError).toBe(false);
+    expect(offline.structuredContent).toMatchObject({
+      gatewayAuthPresent: true,
+      authSources: { active: 'gateway-override', gatewayOverride: true },
+    });
+    expect((offline.structuredContent as { probe?: unknown }).probe).toBeUndefined();
+
+    const probed = await invokeMcpTool('gbot_doctor', { input: { probe: true }, server: 'grok-bot' });
+    expect(probed.isError).toBe(false);
+    expect(probed.structuredContent).toMatchObject({
+      probe: {
+        ok: true,
+        connected: true,
+        health: { ok: true, status: 200 },
+        listAgents: { ok: true, bots: 8, groups: 1, harnesses: { temporal: 1, box: 1 } },
+      },
+    });
+    expect(calls.some((c) => c.method === 'health')).toBe(true);
+  });
+
+  it('gbot_send forwards clientNonce, replyTo, and verify on manual sends', async () => {
+    transcripts['bot-5'] = {
+      entries: [{ id: 'verified-entry-1', role: 'user', clientNonce: 'nonce-mcp-1', text: 'check me' }],
+    };
+    try {
+      const sent = await invokeMcpTool('gbot_send', {
+        input: {
+          target: 'Noreceipt',
+          message: 'check me',
+          clientNonce: 'nonce-mcp-1',
+          replyTo: 'msg-parent-1',
+          verify: true,
+        },
+        server: 'grok-bot',
+      });
+      expect(sent.isError).toBe(false);
+      expect(sent.structuredContent).toMatchObject({
+        delivery: 'accepted',
+        clientNonce: 'nonce-mcp-1',
+        replyTo: 'msg-parent-1',
+        messageId: 'verified-entry-1',
+        verification: { status: 'delivered', method: 'clientNonce', messageId: 'verified-entry-1' },
+      });
+      const sendCall = calls.find((c) => c.method === 'sendPrompt');
+      expect(sendCall?.body).toMatchObject({
+        agentId: 'bot-5',
+        clientNonce: 'nonce-mcp-1',
+        replyToId: 'msg-parent-1',
+      });
+    } finally {
+      delete transcripts['bot-5'];
+    }
+  });
+
+  it('gbot_thread supports root, beforeSeq, and cursor alias', async () => {
+    transcripts['root:r-1'] = {
+      entries: [
+        { id: 'r-1', kind: 'message', role: 'user', text: 'root prompt' },
+        { id: 'r-2', kind: 'send-message', message: { content: 'root reply', type: 'text' } },
+      ],
+    };
+    try {
+      const rooted = await invokeMcpTool('gbot_thread', {
+        input: { target: 'General', root: 'r-1', full: true },
+        server: 'grok-bot',
+      });
+      expect(rooted.isError).toBe(false);
+      expect(rooted.structuredContent).toMatchObject({
+        cursor: 'r-2',
+        entryCount: 2,
+        entries: [{ id: 'r-1', text: 'root prompt' }, { id: 'r-2', text: 'root reply' }],
+      });
+      expect(calls.at(-1)).toMatchObject({ method: 'getAgentThread', body: { id: 'bot-1', rootId: 'r-1' } });
+
+      const paged = await invokeMcpTool('gbot_thread', {
+        input: { target: 'Launch', beforeSeq: 9, limit: 10 },
+        server: 'grok-bot',
+      });
+      expect(paged.isError).toBe(false);
+      expect(calls.at(-1)).toMatchObject({ method: 'getAgentTranscriptTail', body: { id: 'grp-1', limit: 10, beforeSeq: 9 } });
+
+      const aliasDelta = await invokeMcpTool('gbot_thread', {
+        input: { target: 'Noisy', cursor: 'n59', limit: 60, full: true },
+        server: 'grok-bot',
+      });
+      expect(aliasDelta.isError).toBe(false);
+      expect(aliasDelta.structuredContent).toMatchObject({ cursor: 'n60', entryCount: 1, summary: '1 new' });
+
+      const conflict = await invokeMcpTool('gbot_thread', {
+        input: { target: 'Launch', after: 't1', beforeSeq: 9 },
+        server: 'grok-bot',
+      });
+      expect(conflict.isError).toBe(true);
+    } finally {
+      delete transcripts['root:r-1'];
+    }
+  });
+
+  it('gbot_wait observes replies, pending approvals, and timeouts without sending messages', async () => {
+    const replied = await invokeMcpTool('gbot_wait', {
+      input: { target: 'Launch', after: 't1', timeoutMs: 2000, intervalMs: 50 },
+      server: 'grok-bot',
+    });
+    expect(replied.isError).toBe(false);
+    expect(replied.structuredContent).toMatchObject({
+      status: 'replied',
+      exitCode: 0,
+      target: { id: 'grp-1', kind: 'group', name: 'Launch' },
+      cursor: 't3',
+      polls: 1,
+      reply: { id: 't2', kind: 'send-message', text: 'reply' },
+    });
+
+    const timedOut = await invokeMcpTool('gbot_wait', {
+      input: { target: 'Launch', after: 't3', timeoutMs: 120, intervalMs: 50 },
+      server: 'grok-bot',
+    });
+    expect(timedOut.isError).toBe(false);
+    expect(timedOut.structuredContent).toMatchObject({
+      status: 'timeout',
+      exitCode: 1,
+      cursor: 't3',
+    });
+    expect(calls.some((c) => c.method === 'sendPrompt')).toBe(false);
   });
 });

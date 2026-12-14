@@ -21,7 +21,7 @@ export const inputSchema = backendFlagsSchema;
 export const resultSchema = z.array(skillSchema);
 
 export default async function skillsList({ input }: CliRouteProps<typeof inputSchema>) {
-  const backend = await openBackendFromInput(input);
+  const backend = await openBackendFromInput(input, { requiresGateway: true });
   const skills = resultSchema.parse(await backend.skills());
   const lines = skills.map((s) => `${s.id}  ${s.name}  [${s.source}]${s.description ? `  ${s.description}` : ''}`);
   return (

@@ -21980,34 +21980,144 @@ var __webpack_modules__ = {
             "linux",
             "win32"
         ]);
+        const GATEWAY_DESCRIPTOR_TTL_MS = 10080 * 60 * 1000;
+        const KEYCHAIN_TIMEOUT_MS = 5000;
         class GrokBotGatewaySessionError extends Error {
-            constructor(code, message){
+            constructor(code, message, details = undefined){
                 super(message);
                 this.name = "GrokBotGatewaySessionError";
                 this.code = code;
+                if (details && typeof details === "object") {
+                    Object.assign(this, details);
+                }
             }
         }
-        function encryptedPayload(wrapped) {
-            if (wrapped.version != null && wrapped.version !== 1 && wrapped.version !== 2 && wrapped.version !== 3) {
+        function finiteNumber(value) {
+            return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+        }
+        function createSecretDecryptor({ platform, home, env, getKeychainPassword, unprotectData }) {
+            let windowsKey;
+            let cachedPassword;
+            return (encrypted)=>{
+                if (platform === "win32") {
+                    if (windowsKey === undefined) {
+                        windowsKey = readWindowsSafeStorageKey(home, env, unprotectData);
+                    }
+                    return decryptWindowsSafeStorageString(encrypted, windowsKey);
+                }
+                const prefix = Buffer.from(encrypted, "base64").subarray(0, 3).toString("latin1");
+                if (platform === "linux" && prefix === SAFE_STORAGE_PREFIX_V10) {
+                    return decryptSafeStorageString(encrypted, LINUX_BASIC_TEXT_PASSWORD, platform);
+                }
+                if (cachedPassword === undefined) {
+                    cachedPassword = getKeychainPassword(platform);
+                }
+                return decryptSafeStorageString(encrypted, cachedPassword, platform);
+            };
+        }
+        function resolveAccountScopeKey(entriesMap, { home, platform, env, decrypt }) {
+            let selected;
+            try {
+                selected = activeAppAccount({
+                    home,
+                    platform,
+                    env
+                });
+            } catch  {
+                return null;
+            }
+            if (!selected?.key) return null;
+            const acct = selected.key;
+            if (Object.hasOwn(entriesMap, acct)) return acct;
+            const keys = Object.keys(entriesMap);
+            const scopedKeys = keys.filter((k)=>k.startsWith(`${acct}:`) || k.startsWith(`${acct}/`) || k.startsWith(`${acct}|`) || k.startsWith(`${acct}#`));
+            if (scopedKeys.length === 0) return null;
+            const encryptedTeam = selected.account?.["cursor-selected-team-id"];
+            if (typeof encryptedTeam === "string" && encryptedTeam) {
+                let teamId;
+                try {
+                    teamId = decrypt(encryptedTeam).trim();
+                } catch  {
+                    return null;
+                }
+                if (!/^[1-9][0-9]*$/.test(teamId) || !Number.isSafeInteger(Number(teamId))) {
+                    return null;
+                }
+                for (const candidate of [
+                    `${acct}:${teamId}`,
+                    `${acct}::${teamId}`,
+                    `${acct}/${teamId}`,
+                    `${acct}|${teamId}`,
+                    `${acct}#${teamId}`
+                ]){
+                    if (Object.hasOwn(entriesMap, candidate)) return candidate;
+                }
+                return null;
+            }
+            for (const candidate of [
+                `${acct}:personal`,
+                `${acct}::personal`,
+                `${acct}:default`,
+                `${acct}::default`,
+                `${acct}:none`,
+                `${acct}:`
+            ]){
+                if (Object.hasOwn(entriesMap, candidate)) return candidate;
+            }
+            return null;
+        }
+        function selectDescriptorEntry(wrapped, { accountScope, home, platform, env, decrypt } = {}) {
+            if (wrapped.version != null && ![
+                1,
+                2,
+                3,
+                4
+            ].includes(wrapped.version)) {
                 throw new GrokBotGatewaySessionError("UNSUPPORTED_VERSION", `Unsupported Grok Bot gateway descriptor version ${wrapped.version}.`);
             }
-            let encrypted;
-            if (wrapped.version === 2 || wrapped.version === 3) {
-                const entries = Object.values(wrapped.entries ?? {});
-                if (entries.length === 0) {
+            let entry;
+            let entryKey;
+            if (wrapped.version === 2 || wrapped.version === 3 || wrapped.version === 4) {
+                const entriesMap = wrapped.entries && typeof wrapped.entries === "object" && !Array.isArray(wrapped.entries) ? wrapped.entries : {};
+                const keys = Object.keys(entriesMap);
+                if (keys.length === 0) {
                     throw new GrokBotGatewaySessionError("EMPTY_ENTRIES", "Grok Bot gateway descriptor has no saved gateway entries.");
                 }
-                if (entries.length > 1) {
-                    throw new GrokBotGatewaySessionError("AMBIGUOUS_ENTRIES", "Grok Bot gateway descriptor has multiple saved gateway entries and no active entry selection.");
+                if (typeof accountScope === "string" && accountScope) {
+                    if (Object.hasOwn(entriesMap, accountScope)) {
+                        entryKey = accountScope;
+                        entry = entriesMap[accountScope];
+                    } else {
+                        throw new GrokBotGatewaySessionError("AMBIGUOUS_ENTRIES", "Grok Bot gateway descriptor has no entry matching the requested account scope.");
+                    }
+                } else if (keys.length === 1) {
+                    entryKey = keys[0];
+                    entry = entriesMap[entryKey];
+                } else {
+                    const matched = decrypt ? resolveAccountScopeKey(entriesMap, {
+                        home,
+                        platform,
+                        env,
+                        decrypt
+                    }) : null;
+                    if (!matched) {
+                        throw new GrokBotGatewaySessionError("AMBIGUOUS_ENTRIES", "Grok Bot gateway descriptor has multiple saved gateway entries and no active entry selection.");
+                    }
+                    entryKey = matched;
+                    entry = entriesMap[matched];
                 }
-                encrypted = entries[0]?.encrypted;
             } else {
-                encrypted = wrapped.encrypted;
+                entry = wrapped;
             }
+            const encrypted = entry?.encrypted;
             if (typeof encrypted !== "string" || !encrypted) {
                 throw new GrokBotGatewaySessionError("MISSING_ENCRYPTED_PAYLOAD", "Grok Bot gateway descriptor is missing an encrypted payload.");
             }
-            return encrypted;
+            return {
+                entryKey,
+                encrypted,
+                savedAtMs: finiteNumber(entry?.savedAtMs)
+            };
         }
         function safeStorageKey(password, platform) {
             const iterations = platform === "linux" ? 1 : 1003;
@@ -22087,14 +22197,19 @@ var __webpack_modules__ = {
             ]){
                 const plist = (0, node_path__rspack_import_4.join)(root, "Grok Bot.app/Contents/Info.plist");
                 if (!(0, node_fs__rspack_import_2.existsSync)(plist)) continue;
-                const version = (0, node_child_process__rspack_import_1.execFileSync)("/usr/libexec/PlistBuddy", [
-                    "-c",
-                    "Print :CFBundleShortVersionString",
-                    plist
-                ], {
-                    encoding: "utf8"
-                }).trim();
-                if (validAppVersion(version)) return version;
+                try {
+                    const version = (0, node_child_process__rspack_import_1.execFileSync)("/usr/libexec/PlistBuddy", [
+                        "-c",
+                        "Print :CFBundleShortVersionString",
+                        plist
+                    ], {
+                        encoding: "utf8",
+                        timeout: KEYCHAIN_TIMEOUT_MS
+                    }).trim();
+                    if (validAppVersion(version)) return version;
+                } catch  {
+                    continue;
+                }
             }
             return null;
         }
@@ -22113,17 +22228,22 @@ var __webpack_modules__ = {
                 return false;
             }
         }
-        function decryptAppSecret(encrypted, { platform, home, env, getKeychainPassword, unprotectData }) {
-            if (platform === "win32") {
-                return decryptWindowsSafeStorageString(encrypted, readWindowsSafeStorageKey(home, env, unprotectData));
+        function runBoundedSecretCommand(file, args, options, label) {
+            try {
+                return (0, node_child_process__rspack_import_1.execFileSync)(file, args, {
+                    ...options,
+                    timeout: KEYCHAIN_TIMEOUT_MS
+                });
+            } catch (error) {
+                if (error && typeof error === "object" && error.code === "ETIMEDOUT") {
+                    throw new GrokBotGatewaySessionError("KEYCHAIN_TIMEOUT", `Timed out after ${KEYCHAIN_TIMEOUT_MS}ms waiting for ${label}.`);
+                }
+                throw error;
             }
-            const prefix = Buffer.from(encrypted, "base64").subarray(0, 3).toString("latin1");
-            const password = platform === "linux" && prefix === SAFE_STORAGE_PREFIX_V10 ? LINUX_BASIC_TEXT_PASSWORD : getKeychainPassword(platform);
-            return decryptSafeStorageString(encrypted, password, platform);
         }
         function readKeychainPassword(platform = process.platform) {
             if (platform === "linux") {
-                return (0, node_child_process__rspack_import_1.execFileSync)("secret-tool", [
+                return runBoundedSecretCommand("secret-tool", [
                     "lookup",
                     "xdg:schema",
                     "chrome_libsecret_os_crypt_password_v2",
@@ -22131,20 +22251,20 @@ var __webpack_modules__ = {
                     "Grok Bot"
                 ], {
                     encoding: "utf8"
-                }).trimEnd();
+                }, "Linux Secret Service (secret-tool)").trimEnd();
             }
-            return (0, node_child_process__rspack_import_1.execFileSync)("/usr/bin/security", [
+            return runBoundedSecretCommand("/usr/bin/security", [
                 "find-generic-password",
                 "-w",
                 "-s",
                 "Grok Bot Safe Storage"
             ], {
                 encoding: "utf8"
-            }).trimEnd();
+            }, "macOS Keychain (security)").trimEnd();
         }
         function unprotectWithDpapi(blob) {
             const script = "Add-Type -AssemblyName System.Security; " + "$blob = [Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()); " + "[Convert]::ToBase64String([Security.Cryptography.ProtectedData]::Unprotect($blob, $null, 'CurrentUser'))";
-            const out = (0, node_child_process__rspack_import_1.execFileSync)((0, node_path__rspack_import_4.join)(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"), [
+            const out = runBoundedSecretCommand((0, node_path__rspack_import_4.join)(process.env.SystemRoot ?? "C:\\Windows", "System32/WindowsPowerShell/v1.0/powershell.exe"), [
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
@@ -22152,7 +22272,7 @@ var __webpack_modules__ = {
             ], {
                 input: blob.toString("base64"),
                 encoding: "utf8"
-            });
+            }, "Windows DPAPI (powershell.exe)");
             return Buffer.from(out.trim(), "base64");
         }
         function readWindowsSafeStorageKey(home, env, unprotectData) {
@@ -22203,13 +22323,13 @@ var __webpack_modules__ = {
             if (typeof encryptedToken !== "string" || !encryptedToken) {
                 throw new GrokBotGatewaySessionError("INCOMPLETE_CREDENTIALS", "Grok Bot active account has no access token.");
             }
-            const windowsKey = platform === "win32" ? readWindowsSafeStorageKey(home, effectiveEnv, unprotectData) : null;
-            const decrypt = (encrypted)=>{
-                if (windowsKey) return decryptWindowsSafeStorageString(encrypted, windowsKey);
-                const prefix = Buffer.from(encrypted, "base64").subarray(0, 3).toString("latin1");
-                const password = platform === "linux" && prefix === SAFE_STORAGE_PREFIX_V10 ? LINUX_BASIC_TEXT_PASSWORD : getKeychainPassword(platform);
-                return decryptSafeStorageString(encrypted, password, platform);
-            };
+            const decrypt = createSecretDecryptor({
+                platform,
+                home,
+                env: effectiveEnv,
+                getKeychainPassword,
+                unprotectData
+            });
             const accessToken = decrypt(encryptedToken).trim();
             const encryptedTeam = selected.account["cursor-selected-team-id"];
             const teamId = encryptedTeam == null ? undefined : decrypt(encryptedTeam);
@@ -22227,7 +22347,7 @@ var __webpack_modules__ = {
                 }
             };
         }
-        function loadGrokBotGatewaySession({ platform = process.platform, home = (0, node_os__rspack_import_3.homedir)(), env = process.env, appData, getKeychainPassword = readKeychainPassword, unprotectData = unprotectWithDpapi } = {}) {
+        function loadGrokBotGatewaySessionDetailed({ platform = process.platform, home = (0, node_os__rspack_import_3.homedir)(), env = process.env, appData, accountScope, nowMs = Date.now(), getKeychainPassword = readKeychainPassword, unprotectData = unprotectWithDpapi } = {}) {
             if (!SUPPORTED_PLATFORMS.has(platform)) return null;
             const effectiveEnv = sessionEnv({
                 env,
@@ -22236,50 +22356,272 @@ var __webpack_modules__ = {
             const path = grokBotGatewayDescriptorPath(home, platform, effectiveEnv);
             if (!(0, node_fs__rspack_import_2.existsSync)(path)) return null;
             const wrapped = JSON.parse((0, node_fs__rspack_import_2.readFileSync)(path, "utf8"));
-            const encrypted = encryptedPayload(wrapped);
-            const clear = decryptAppSecret(encrypted, {
+            const decrypt = createSecretDecryptor({
                 platform,
                 home,
                 env: effectiveEnv,
                 getKeychainPassword,
                 unprotectData
             });
+            const { encrypted, savedAtMs } = selectDescriptorEntry(wrapped, {
+                accountScope,
+                home,
+                platform,
+                env: effectiveEnv,
+                decrypt
+            });
+            const effectiveNow = finiteNumber(nowMs) ?? Date.now();
+            if (savedAtMs !== undefined && effectiveNow - savedAtMs > GATEWAY_DESCRIPTOR_TTL_MS) {
+                throw new GrokBotGatewaySessionError("EXPIRED_DESCRIPTOR", "Grok Bot gateway descriptor has expired (older than 7 days).", {
+                    stale: true,
+                    savedAtMs,
+                    ageMs: effectiveNow - savedAtMs
+                });
+            }
+            const clear = decrypt(encrypted);
             const descriptor = JSON.parse(clear);
             if (!descriptor.baseUrl || !descriptor.token) {
                 throw new GrokBotGatewaySessionError("INCOMPLETE_DESCRIPTOR", "Decrypted Grok Bot gateway descriptor is incomplete.");
             }
+            const authorizationRefreshAtMs = finiteNumber(descriptor.authorizationRefreshAtMs);
+            if (authorizationRefreshAtMs !== undefined && effectiveNow >= authorizationRefreshAtMs) {
+                throw new GrokBotGatewaySessionError("EXPIRED_DESCRIPTOR", "Grok Bot gateway descriptor authorization has expired.", {
+                    stale: true,
+                    ...savedAtMs !== undefined ? {
+                        savedAtMs,
+                        ageMs: Math.max(0, effectiveNow - savedAtMs)
+                    } : {},
+                    authorizationRefreshAtMs
+                });
+            }
             return {
-                gatewayUrl: String(descriptor.baseUrl).replace(/\/$/, ""),
-                gatewayToken: String(descriptor.token),
-                headers: descriptor.headers ?? {}
+                session: {
+                    gatewayUrl: String(descriptor.baseUrl).replace(/\/$/, ""),
+                    gatewayToken: String(descriptor.token),
+                    headers: descriptor.headers ?? {}
+                },
+                meta: {
+                    ...savedAtMs !== undefined ? {
+                        savedAtMs,
+                        savedAt: new Date(savedAtMs).toISOString()
+                    } : {},
+                    ...authorizationRefreshAtMs !== undefined ? {
+                        authorizationRefreshAtMs,
+                        authorizationRefreshAt: new Date(authorizationRefreshAtMs).toISOString()
+                    } : {}
+                }
             };
         }
-        function inspectGrokBotGatewaySession(options = {}) {
-            if (!hasGrokBotGatewaySession1(options)) {
+        function loadGrokBotGatewaySession(options = {}) {
+            return loadGrokBotGatewaySessionDetailed(options)?.session ?? null;
+        }
+        function descriptorErrorHint(code, version) {
+            switch(code){
+                case "MISSING_DESCRIPTOR":
+                    return "No cached gateway descriptor found (this is common after the Grok Bot box sleeps). Open Grok Bot desktop, or rely on active account credentials / CURSOR_ACCESS_TOKEN.";
+                case "UNSUPPORTED_PLATFORM":
+                    return "Grok Bot desktop app sessions are supported on macOS, Linux, and Windows only. Set GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN or CURSOR_ACCESS_TOKEN.";
+                case "UNSUPPORTED_VERSION":
+                    return `Upgrade grok-bot-cli to support gateway descriptor version ${version ?? "unknown"}, or set CURSOR_ACCESS_TOKEN / GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN.`;
+                case "EMPTY_ENTRIES":
+                    return "The cached gateway route was cleared (often when the Grok Bot box sleeps). Open Grok Bot desktop to refresh gateway-descriptor.json, sign in for automatic sand-secrets reconnect, or set CURSOR_ACCESS_TOKEN.";
+                case "EXPIRED_DESCRIPTOR":
+                    return "The cached gateway descriptor is stale/expired. Open Grok Bot desktop to refresh gateway-descriptor.json, rely on active sand-secrets.json credentials for automatic reconnect, or set CURSOR_ACCESS_TOKEN.";
+                case "AMBIGUOUS_ENTRIES":
+                    return "Multiple cached gateway entries exist without a matching active account scope. Sign in to the active account in Grok Bot desktop, or set CURSOR_ACCESS_TOKEN / GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN.";
+                case "KEYCHAIN_TIMEOUT":
+                    return "Timed out waiting for the OS keychain/keyring/DPAPI. Unlock your keyring (or avoid a blocked headless Secret Service), or set CURSOR_ACCESS_TOKEN.";
+                case "MISSING_ENCRYPTED_PAYLOAD":
+                    return "Gateway descriptor is missing its encrypted payload. Re-open Grok Bot desktop to regenerate it.";
+                case "INCOMPLETE_DESCRIPTOR":
+                    return "Decrypted gateway descriptor is missing baseUrl or token. Re-open Grok Bot desktop to refresh it.";
+                case "MISSING_SAFE_STORAGE_KEY":
+                    return "Grok Bot Local State has no Safe Storage key. Launch Grok Bot desktop under this user account, or set CURSOR_ACCESS_TOKEN.";
+                default:
+                    return "Failed to read or decrypt gateway-descriptor.json (keychain/keyring mismatch or corrupted file). Re-open Grok Bot desktop, or set CURSOR_ACCESS_TOKEN.";
+            }
+        }
+        function readDescriptorMetadata(path) {
+            let wrapped;
+            try {
+                wrapped = JSON.parse(readFileSync(path, "utf8"));
+            } catch  {
+                return {};
+            }
+            if (!wrapped || typeof wrapped !== "object" || Array.isArray(wrapped)) return {};
+            const meta = {};
+            if (typeof wrapped.version === "number" && Number.isInteger(wrapped.version)) {
+                meta.version = wrapped.version;
+            }
+            let savedAtMs;
+            if (wrapped.entries && typeof wrapped.entries === "object" && !Array.isArray(wrapped.entries)) {
+                const entries = Object.values(wrapped.entries);
+                meta.entryCount = entries.length;
+                if (entries.length === 1 && typeof entries[0]?.savedAtMs === "number" && Number.isFinite(entries[0].savedAtMs)) {
+                    savedAtMs = entries[0].savedAtMs;
+                }
+            } else if (typeof wrapped.savedAtMs === "number" && Number.isFinite(wrapped.savedAtMs)) {
+                savedAtMs = wrapped.savedAtMs;
+            }
+            if (savedAtMs !== undefined) {
+                meta.savedAtMs = savedAtMs;
+                meta.savedAt = new Date(savedAtMs).toISOString();
+            }
+            return meta;
+        }
+        function inspectGrokBotAppCredentials(options = {}) {
+            const platform = options.platform ?? process.platform;
+            if (!SUPPORTED_PLATFORMS.has(platform)) {
                 return {
                     present: false,
-                    usable: false
+                    usable: false,
+                    code: "UNSUPPORTED_PLATFORM",
+                    hint: descriptorErrorHint("UNSUPPORTED_PLATFORM")
                 };
             }
-            try {
-                loadGrokBotGatewaySession(options);
+            const home = options.home ?? homedir();
+            const effectiveEnv = sessionEnv(options);
+            const path = join(grokBotAppDataPath(home, platform, effectiveEnv), "sand-secrets.json");
+            if (!existsSync(path)) {
                 return {
-                    present: true,
-                    usable: true
+                    present: false,
+                    usable: false,
+                    path,
+                    code: "MISSING_CREDENTIALS_FILE",
+                    hint: "Sign in to Grok Bot desktop to enable automatic box-wake reconnection when gateway-descriptor.json is absent."
                 };
+            }
+            let stored;
+            try {
+                stored = JSON.parse(readFileSync(path, "utf8"));
             } catch (error) {
                 return {
                     present: true,
                     usable: false,
-                    code: error instanceof GrokBotGatewaySessionError ? error.code : "UNUSABLE_SESSION",
-                    error: error instanceof Error ? error.message : String(error)
+                    path,
+                    code: "CORRUPT_CREDENTIALS",
+                    error: error instanceof Error ? error.message : String(error),
+                    hint: "Grok Bot account storage could not be parsed. Re-sign in to Grok Bot desktop or set CURSOR_ACCESS_TOKEN."
+                };
+            }
+            if (stored?.version != null && stored.version !== 1) {
+                return {
+                    present: true,
+                    usable: false,
+                    path,
+                    ...typeof stored.version === "number" ? {
+                        version: stored.version
+                    } : {},
+                    code: "UNSUPPORTED_CREDENTIALS",
+                    error: "Unsupported Grok Bot account storage version.",
+                    hint: "Upgrade grok-bot-cli to support this Grok Bot account storage version, or set CURSOR_ACCESS_TOKEN."
+                };
+            }
+            let accounts;
+            try {
+                accounts = JSON.parse(stored?.["cursor-accounts"] ?? "null");
+            } catch (error) {
+                return {
+                    present: true,
+                    usable: false,
+                    path,
+                    code: "CORRUPT_CREDENTIALS",
+                    error: error instanceof Error ? error.message : String(error),
+                    hint: "Grok Bot account storage could not be parsed. Re-sign in to Grok Bot desktop or set CURSOR_ACCESS_TOKEN."
+                };
+            }
+            if (typeof accounts?.active !== "string" || !Object.hasOwn(accounts.accounts ?? {}, accounts.active)) {
+                return {
+                    present: true,
+                    usable: false,
+                    path,
+                    code: "NO_ACTIVE_ACCOUNT",
+                    hint: "Grok Bot desktop has no signed-in active account. Open Grok Bot desktop and sign in."
+                };
+            }
+            const active = accounts.accounts[accounts.active];
+            if (typeof active?.["cursor-access-token"] !== "string" || !active["cursor-access-token"]) {
+                return {
+                    present: true,
+                    usable: false,
+                    path,
+                    code: "INCOMPLETE_CREDENTIALS",
+                    error: "Grok Bot active account has no access token.",
+                    hint: "Active Grok Bot account is missing its access token. Sign out and back in within Grok Bot desktop."
+                };
+            }
+            return {
+                present: true,
+                usable: true,
+                path
+            };
+        }
+        function inspectGrokBotGatewaySession(options = {}) {
+            const platform = options.platform ?? process.platform;
+            if (!SUPPORTED_PLATFORMS.has(platform)) {
+                return {
+                    present: false,
+                    usable: false,
+                    code: "UNSUPPORTED_PLATFORM",
+                    hint: descriptorErrorHint("UNSUPPORTED_PLATFORM")
+                };
+            }
+            const home = options.home ?? homedir();
+            const effectiveEnv = sessionEnv(options);
+            const path = grokBotGatewayDescriptorPath(home, platform, effectiveEnv);
+            if (!existsSync(path)) {
+                return {
+                    present: false,
+                    usable: false,
+                    path,
+                    code: "MISSING_DESCRIPTOR",
+                    hint: descriptorErrorHint("MISSING_DESCRIPTOR")
+                };
+            }
+            const meta = readDescriptorMetadata(path);
+            try {
+                const detailed = loadGrokBotGatewaySessionDetailed(options);
+                return {
+                    present: true,
+                    usable: true,
+                    path,
+                    ...meta,
+                    ...detailed?.meta ?? {}
+                };
+            } catch (error) {
+                const isSessionError = error instanceof GrokBotGatewaySessionError;
+                const code = isSessionError ? error.code : "UNUSABLE_SESSION";
+                const extra = {};
+                if (isSessionError) {
+                    if (error.stale === true) extra.stale = true;
+                    if (typeof error.savedAtMs === "number") {
+                        extra.savedAtMs = error.savedAtMs;
+                        extra.savedAt = new Date(error.savedAtMs).toISOString();
+                    }
+                    if (typeof error.ageMs === "number") extra.ageMs = error.ageMs;
+                    if (typeof error.authorizationRefreshAtMs === "number") {
+                        extra.authorizationRefreshAtMs = error.authorizationRefreshAtMs;
+                        extra.authorizationRefreshAt = new Date(error.authorizationRefreshAtMs).toISOString();
+                    }
+                }
+                return {
+                    present: true,
+                    usable: false,
+                    path,
+                    ...meta,
+                    ...extra,
+                    code,
+                    error: error instanceof Error ? error.message : String(error),
+                    hint: descriptorErrorHint(code, meta.version)
                 };
             }
         }
         __webpack_require__.d(__webpack_exports__, {
             AO: ()=>grokBotAppVersion,
             B3: ()=>grokBotActiveAccountKey,
+            R1: ()=>descriptorErrorHint,
             Z2: ()=>loadGrokBotGatewaySession,
+            _T: ()=>hasGrokBotAppCredentials1,
             dQ: ()=>grokBotGatewayDescriptorPath,
             gF: ()=>loadGrokBotAppCredentials
         });
@@ -23974,13 +24316,18 @@ var __webpack_modules__ = {
                     "turnId",
                     "targetId",
                     "messageId",
+                    "clientNonce",
                     "correlationId",
                     "refused",
                     "hop",
                     "hostId",
                     "hostName",
                     "hint",
-                    "code"
+                    "code",
+                    "status",
+                    "verification",
+                    "method",
+                    "causeSummary"
                 ]){
                     if (error[key] !== undefined) out[key] = error[key];
                 }
@@ -25231,20 +25578,177 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         var _url_policy_js__rspack_import_4 = __webpack_require__("./src/core/url-policy.js");
         var _grok_approvals_js__rspack_import_5 = __webpack_require__("./src/core/grok-approvals.js");
         class GatewayError extends Error {
-            constructor(message, { status, method } = {}){
-                super(message);
+            constructor(message, { status, method, code, reason, hint, delivery, cause, causeSummary } = {}){
+                super(message, cause !== undefined ? {
+                    cause
+                } : undefined);
                 this.name = "GatewayError";
                 this.status = status;
                 this.method = method;
+                if (code !== undefined) this.code = code;
+                if (reason !== undefined) this.reason = reason;
+                if (hint !== undefined) this.hint = hint;
+                if (delivery !== undefined) this.delivery = delivery;
+                if (causeSummary !== undefined) this.causeSummary = causeSummary;
             }
+        }
+        function isHibernatedResponse(status, headers) {
+            return status === 417 && headers?.get?.("x-anyrun-error-source") === "anyrun-proxy" && headers?.get?.("x-anyrun-failure-reason") === "pod_hibernated";
+        }
+        function isPodNotFoundResponse(status, headers) {
+            if (status !== 404) return false;
+            if (headers?.get?.("x-anyrun-failure-reason") !== "pod_not_found") return false;
+            const source = headers?.get?.("x-anyrun-error-source");
+            return !source || source === "anyrun-proxy";
+        }
+        function isReconnectableResponse(status, headers) {
+            return isHibernatedResponse(status, headers) || isPodNotFoundResponse(status, headers);
+        }
+        const SAND_SEND_REFUSED_RE = /Sand ?box session (?:is not permitted|may not make this request)/i;
+        function extractCauseSummary(error) {
+            const parts = [];
+            let cur = error?.cause;
+            const seen = new Set();
+            while(cur && typeof cur === "object" && !seen.has(cur) && parts.length < 3){
+                seen.add(cur);
+                const code = typeof cur.code === "string" && cur.code.trim() ? cur.code.trim() : "";
+                const msg = typeof cur.message === "string" && cur.message.trim() ? cur.message.trim() : "";
+                if (code && msg && !msg.includes(code)) {
+                    parts.push(`${code}: ${msg}`);
+                } else if (code || msg) {
+                    parts.push(code || msg);
+                } else if (Array.isArray(cur.errors) && cur.errors.length > 0) {
+                    const inner = cur.errors.slice(0, 2).map((e)=>e && typeof e === "object" ? e.code && e.message && !String(e.message).includes(String(e.code)) ? `${e.code}: ${e.message}` : e.code || e.message || "" : String(e)).filter(Boolean).join("; ");
+                    if (inner) parts.push(inner);
+                }
+                cur = cur.cause;
+            }
+            return parts.length ? (0, _url_policy_js__rspack_import_4.fp)(parts.join(" -> ").slice(0, 300)) : "";
+        }
+        function extractCauseCode(error) {
+            let cur = error?.cause;
+            const seen = new Set();
+            while(cur && typeof cur === "object" && !seen.has(cur)){
+                seen.add(cur);
+                if (typeof cur.code === "string" && cur.code.trim()) return cur.code.trim();
+                if (Array.isArray(cur.errors)) {
+                    for (const e of cur.errors){
+                        if (e && typeof e === "object" && typeof e.code === "string" && e.code.trim()) {
+                            return e.code.trim();
+                        }
+                    }
+                }
+                cur = cur.cause;
+            }
+            return undefined;
+        }
+        function safeHostLabel(rawUrl) {
+            try {
+                const u = new URL(String(rawUrl));
+                return u.host || u.hostname || "";
+            } catch  {
+                return "";
+            }
+        }
+        function wrapFetchError(method, url, error) {
+            if (error instanceof GatewayError || error instanceof DOMException || error?.name === "AbortError" || error?.name === "TimeoutError") {
+                return error;
+            }
+            const baseMsg = (0, _url_policy_js__rspack_import_4.fp)(error instanceof Error ? error.message : String(error));
+            const host = (0, _url_policy_js__rspack_import_4.fp)(safeHostLabel(url));
+            const causeSummary = extractCauseSummary(error);
+            const causeCode = extractCauseCode(error);
+            const target = host ? `${method} (${host})` : method;
+            const detail = causeSummary ? `${baseMsg} (${causeSummary})` : baseMsg;
+            const hint = causeSummary ? `Network error during ${method} (${causeSummary}). Check connectivity, proxy/TLS settings, and run \`gbot doctor --probe\`.` : `Network error during ${method}. Check connectivity, proxy/TLS settings, and run \`gbot doctor --probe\`.`;
+            return new GatewayError(`${target} failed: ${detail}`, {
+                method,
+                code: causeCode,
+                reason: "network-error",
+                hint,
+                cause: error?.cause ?? error,
+                ...causeSummary ? {
+                    causeSummary
+                } : {}
+            });
+        }
+        function classifyHttpFailure(method, status, headers, detail = "") {
+            if (isHibernatedResponse(status, headers)) {
+                return {
+                    reason: "gateway-hibernated",
+                    hint: "The Grok Bot box is hibernated. Open Grok Bot desktop to wake the box, or check `gbot doctor` for active account credentials. Do not blindly resend a message before checking the thread."
+                };
+            }
+            if (status === 401 || status === 403) {
+                return {
+                    reason: "auth-failed",
+                    hint: "Gateway credentials were rejected or expired. Re-sign in to Grok Bot desktop (or refresh CURSOR_ACCESS_TOKEN / GROK_BOT_GATEWAY_TOKEN) and run `gbot doctor`."
+                };
+            }
+            if (status === 404) {
+                return {
+                    reason: "gateway-not-found",
+                    hint: method === "EnsureSandBox" ? "Backend EnsureSandBox endpoint returned 404. Check CURSOR_API_BASE_URL and the installed Grok Bot app version (`gbot doctor`)." : "Gateway endpoint returned 404 (often caused by a stale cached gateway route after the Grok Bot box slept or restarted). Open Grok Bot desktop to refresh gateway-descriptor.json, or run `gbot doctor`."
+                };
+            }
+            if (status === 409) {
+                if (/runs on the server|update the app|version of the app/i.test(String(detail ?? ""))) {
+                    return {
+                        reason: "server-bot-unsupported",
+                        hint: "This bot runs on the server and cannot be messaged via the box gateway (message was not delivered; do not resend). Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN for SendGrokBotUserMessage, or update the Grok Bot desktop app and reconnect."
+                    };
+                }
+                return {
+                    reason: "gateway-conflict",
+                    hint: "Gateway rejected the request with HTTP 409 Conflict (message was not delivered; inspect the error detail before retrying)."
+                };
+            }
+            if (status === 429) {
+                return {
+                    reason: "gateway-rate-limited",
+                    hint: "Gateway rate-limited the request. Wait briefly before retrying."
+                };
+            }
+            if (status === 502 && SAND_SEND_REFUSED_RE.test(String(detail ?? ""))) {
+                return {
+                    reason: "sand-send-refused",
+                    delivery: "rejected",
+                    hint: "The box gateway refused this sandbox session request (message was not delivered; do not resend). Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN for SendGrokBotUserMessage."
+                };
+            }
+            if (status >= 500) {
+                return {
+                    reason: "gateway-unavailable",
+                    hint: "Gateway returned a server error. Check Grok Bot box status and `gbot doctor`; if this happened while sending, check the thread before resending."
+                };
+            }
+            return {};
+        }
+        const RECOVERABLE_DESCRIPTOR_CODES = new Set([
+            "EMPTY_ENTRIES",
+            "EXPIRED_DESCRIPTOR"
+        ]);
+        function classifySessionError(error) {
+            const code = error && typeof error === "object" && typeof error.code === "string" ? error.code : "UNUSABLE_SESSION";
+            const reason = code === "UNSUPPORTED_VERSION" ? "descriptor-unsupported-version" : code === "EXPIRED_DESCRIPTOR" ? "descriptor-expired" : code === "KEYCHAIN_TIMEOUT" ? "keychain-timeout" : "descriptor-unusable";
+            const versionMatch = error instanceof Error ? /version\s+(\d+)/i.exec(error.message) : null;
+            const hint = (0, _app_session_js__rspack_import_2.R1)(code, versionMatch ? Number(versionMatch[1]) : undefined);
+            return {
+                code,
+                reason,
+                hint
+            };
         }
         const GATEWAY_TIMEOUT_MS = 30000;
         const GATEWAY_MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
+        const LIST_AGENTS_MAX_RESPONSE_BYTES = 32 * 1024 * 1024;
         const READ_ONLY_METHODS = new Set([
             "listAgents",
             "getAgentWorkflows",
             "getAgentTranscriptTail",
-            "getAgentThread"
+            "getAgentTranscriptPage",
+            "getAgentThread",
+            "searchConversation"
         ]);
         const reconnectStates = new WeakMap();
         function assertGatewayActive(signal) {
@@ -25271,6 +25775,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function gatewayTokenFromEnv() {
             return (process.env.GROK_BOT_GATEWAY_TOKEN || "").trim();
         }
+        function hasGatewayOverrideEnv() {
+            return Boolean((process.env.GROK_BOT_GATEWAY_URL || "").trim() && gatewayTokenFromEnv());
+        }
         function gatewayOverride() {
             const token = gatewayTokenFromEnv();
             const url = (process.env.GROK_BOT_GATEWAY_URL || "").trim();
@@ -25291,7 +25798,14 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 loaded = (0, _app_session_js__rspack_import_2.Z2)(options);
             } catch (error) {
                 if (accessTokenFromEnv()) return null;
-                throw error instanceof Error ? new GatewayError(error.message) : error;
+                if (error && typeof error === "object" && typeof error.code === "string" && RECOVERABLE_DESCRIPTOR_CODES.has(error.code) && (0, _app_session_js__rspack_import_2._T)(options)) {
+                    return null;
+                }
+                if (error instanceof Error) {
+                    const classified = classifySessionError(error);
+                    throw new GatewayError(`${error.message} — ${classified.hint}`, classified);
+                }
+                throw error;
             }
             if (!loaded) return null;
             return {
@@ -25330,8 +25844,8 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return Buffer.concat(chunks.map((c)=>Buffer.from(c.buffer ?? c, c.byteOffset ?? 0, c.byteLength ?? c.length))).toString("utf8");
         }
-        async function readJson(res) {
-            const text = await readTextCapped(res, GATEWAY_MAX_RESPONSE_BYTES);
+        async function readJson(res, maxBytes = GATEWAY_MAX_RESPONSE_BYTES) {
+            const text = await readTextCapped(res, maxBytes);
             if (!text) return {};
             try {
                 return JSON.parse(text);
@@ -25370,20 +25884,28 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 body = await readJson(res);
             } catch (error) {
                 assertGatewayActive(signal);
-                throw error;
+                throw wrapFetchError("EnsureSandBox", url, error);
             }
             assertGatewayActive(signal);
             if (!res.ok) {
                 const detail = body.message || body.error || body.raw || res.statusText;
-                throw new GatewayError("EnsureSandBox failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(detail), {
+                const classified = classifyHttpFailure("EnsureSandBox", res.status, res.headers, detail);
+                const suffix = classified.hint ? ` — ${classified.hint}` : "";
+                throw new GatewayError("EnsureSandBox failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(detail) + suffix, {
                     status: res.status,
-                    method: "EnsureSandBox"
+                    method: "EnsureSandBox",
+                    ...classified
                 });
             }
             const gatewayUrl = pick(body, "gatewayUrl", "gateway_url");
             const gatewayToken = pick(body, "gatewayToken", "gateway_token");
             if (!gatewayUrl || !gatewayToken) {
-                throw new GatewayError("EnsureSandBox returned no gatewayUrl/gatewayToken. Auth may be a dashboard API key (those do not work).");
+                const hint = "EnsureSandBox did not return gateway credentials. Sign in to Grok Bot desktop or supply a valid user CURSOR_ACCESS_TOKEN (not a dashboard API key).";
+                throw new GatewayError("EnsureSandBox returned no gatewayUrl/gatewayToken. Auth may be a dashboard API key (those do not work).", {
+                    method: "EnsureSandBox",
+                    reason: "auth-failed",
+                    hint
+                });
             }
             return {
                 gatewayUrl: (0, _url_policy_js__rspack_import_4.Re)(String(gatewayUrl).replace(/\/$/, ""), {
@@ -25396,16 +25918,24 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         async function connectGateway({ signal, appSessionOptions } = {}) {
             assertGatewayActive(signal);
             const override = gatewayOverride();
-            if (override) return override;
+            if (override) {
+                reconnectStates.set(override, {
+                    override: true,
+                    generation: 0,
+                    pending: null
+                });
+                return override;
+            }
             const fromApp = sessionFromApp(appSessionOptions);
             if (fromApp) {
                 let accountKey = null;
                 try {
                     accountKey = (0, _app_session_js__rspack_import_2.B3)(appSessionOptions);
                 } catch  {}
-                if (accountKey) reconnectStates.set(fromApp, {
+                reconnectStates.set(fromApp, {
                     accountKey,
                     appSessionOptions,
+                    fromApp: true,
                     generation: 0,
                     pending: null
                 });
@@ -25431,7 +25961,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     });
                     return session;
                 }
-                throw new GatewayError("Set CURSOR_ACCESS_TOKEN, or GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN. Do not use a Cursor dashboard API key.");
+                const hint = "Open Grok Bot desktop and sign in (or wake the box), or set CURSOR_ACCESS_TOKEN or GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN. Run `gbot doctor` to inspect visible auth sources.";
+                throw new GatewayError("No Grok Bot gateway session or credentials found. Set CURSOR_ACCESS_TOKEN, or GROK_BOT_GATEWAY_URL + GROK_BOT_GATEWAY_TOKEN. Do not use a Cursor dashboard API key. — " + hint, {
+                    code: "MISSING_DESCRIPTOR",
+                    reason: "descriptor-missing",
+                    hint
+                });
             }
             const session = await ensureSandbox(token, {
                 signal
@@ -25475,12 +26010,13 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             await state.pending;
             assertGatewayActive(signal);
         }
-        async function gatewayCall(session, method, body = {}, { signal, reconnected = false } = {}) {
+        async function gatewayCall(session, method, body = {}, { signal, reconnected = false, maxResponseBytes } = {}) {
             assertGatewayActive(signal);
             const base = (0, _url_policy_js__rspack_import_4.Re)(session.gatewayUrl, {
                 kind: "gateway"
             });
             const url = base + "/api/" + method;
+            const maxBytes = maxResponseBytes ?? (method === "listAgents" ? LIST_AGENTS_MAX_RESPONSE_BYTES : GATEWAY_MAX_RESPONSE_BYTES);
             const prompt = method === "sendPrompt";
             const reconnectState = reconnectStates.get(session);
             const generation = reconnectState?.generation;
@@ -25495,24 +26031,28 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             let res, data;
             try {
                 res = await fetch(url, options);
-                data = await readJson(res);
+                data = await readJson(res, maxBytes);
             } catch (error) {
                 if (!prompt) assertGatewayActive(signal);
-                throw error;
+                throw wrapFetchError(method, url, error);
             }
             if (!prompt) assertGatewayActive(signal);
             if (!res.ok) {
-                if (!reconnected && READ_ONLY_METHODS.has(method) && reconnectState && res.status === 417 && res.headers.get("x-anyrun-error-source") === "anyrun-proxy" && res.headers.get("x-anyrun-failure-reason") === "pod_hibernated") {
+                if (!reconnected && READ_ONLY_METHODS.has(method) && reconnectState && (reconnectState.accountKey || reconnectState.accessToken) && isReconnectableResponse(res.status, res.headers)) {
                     await refreshGateway(session, reconnectState, generation, signal);
                     return gatewayCall(session, method, body, {
                         signal,
-                        reconnected: true
+                        reconnected: true,
+                        maxResponseBytes
                     });
                 }
                 const detail = data.message || data.error || data.raw || res.statusText;
-                throw new GatewayError(method + " failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)), {
+                const classified = classifyHttpFailure(method, res.status, res.headers, detail);
+                const suffix = classified.hint ? ` — ${classified.hint}` : "";
+                throw new GatewayError(method + " failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)) + suffix, {
                     status: res.status,
-                    method
+                    method,
+                    ...classified
                 });
             }
             return data;
@@ -25523,6 +26063,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const memberIds = agent.memberIds || agent.memberAgentIds || [];
             const notify = agent.notifyOnUpdatesEnabled ?? agent.notifyOnAgentUpdates;
             const hidden = agent.isHiddenFromSidebar ?? agent.hiddenFromSidebar;
+            const harness = typeof agent.harness === "string" && agent.harness ? agent.harness : undefined;
             return {
                 id,
                 name: agent.name || "",
@@ -25535,6 +26076,9 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 } : {},
                 ...hidden !== undefined ? {
                     hiddenFromSidebar: Boolean(hidden)
+                } : {},
+                ...harness !== undefined ? {
+                    harness
                 } : {},
                 isGroup: agent.isGroup === true || agent.isGroup == null && Array.isArray(memberIds) && memberIds.length > 0,
                 memberIds: Array.isArray(memberIds) ? memberIds : []
@@ -25559,11 +26103,71 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
         function unwrapOne(data) {
             return asRecord(data.agent || data);
         }
-        async function listAgents(session, { signal } = {}) {
-            const data = await gatewayCall(session, "listAgents", {}, {
+        function asServerAgentRecord(agent) {
+            if (!agent) return null;
+            const id = agent.agentId || agent.agent_id || agent.id;
+            const memberIds = agent.memberAgentIds || agent.member_agent_ids || agent.memberIds || [];
+            const harness = typeof agent.harness === "string" && agent.harness ? agent.harness : undefined;
+            const rawKind = agent.kind;
+            const isRoom = rawKind === 2 || rawKind === "2" || rawKind === "ROOM" || rawKind === "GROK_BOT_AGENT_KIND_ROOM";
+            const isAgent = rawKind === 1 || rawKind === "1" || rawKind === "AGENT" || rawKind === "GROK_BOT_AGENT_KIND_AGENT";
+            return {
+                id,
+                name: agent.name || "",
+                title: agent.title || "",
+                description: agent.description || "",
+                avatarShape: agent.avatarShape || agent.avatar_shape || "",
+                avatarColor: agent.avatarColor || agent.avatar_color || "",
+                ...harness !== undefined ? {
+                    harness
+                } : {},
+                isGroup: isRoom || !isAgent && Array.isArray(memberIds) && memberIds.length > 0,
+                memberIds: Array.isArray(memberIds) ? memberIds : []
+            };
+        }
+        const BACKEND_FALLBACK_REASONS = new Set([
+            "gateway-hibernated",
+            "gateway-not-found",
+            "gateway-unavailable"
+        ]);
+        async function listServerAgents(session, { signal, appSessionOptions } = {}) {
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            if (!creds) {
+                throw new GatewayError("Backend credentials unavailable for ListGrokBotAgents.", {
+                    method: "ListGrokBotAgents",
+                    reason: "auth-failed",
+                    hint: "Sign in to Grok Bot desktop (active sand-secrets.json) or set CURSOR_ACCESS_TOKEN."
+                });
+            }
+            const data = await backendCall(creds, "ListGrokBotAgents", {
+                includeTeamAgents: true
+            }, {
                 signal
             });
-            return unwrapList(data).map(asRecord).filter((r)=>r && r.id);
+            return unwrapList(data).map(asServerAgentRecord).filter((r)=>r && r.id);
+        }
+        async function listAgents(session, { signal, appSessionOptions, fallbackToBackend = false } = {}) {
+            try {
+                const data = await gatewayCall(session, "listAgents", {}, {
+                    signal
+                });
+                return unwrapList(data).map(asRecord).filter((r)=>r && r.id);
+            } catch (error) {
+                if (fallbackToBackend && error instanceof GatewayError && BACKEND_FALLBACK_REASONS.has(error.reason)) {
+                    const creds = resolveBackendCredentials(session, {
+                        appSessionOptions
+                    });
+                    if (creds) {
+                        return listServerAgents(session, {
+                            signal,
+                            appSessionOptions
+                        });
+                    }
+                }
+                throw error;
+            }
         }
         function resolveFromList(records, ref) {
             const needle = String(ref).trim().toLowerCase();
@@ -25571,12 +26175,22 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (byId) return byId;
             const matches = records.filter((r)=>r.name.toLowerCase() === needle || r.title.toLowerCase() === needle);
             if (matches.length === 1) return matches[0];
-            if (matches.length === 0) throw new GatewayError("No bot or group named \"" + ref + "\"");
-            throw new GatewayError("Ambiguous name \"" + ref + "\"");
+            if (matches.length === 0) {
+                throw new GatewayError("No bot or group named \"" + ref + "\"", {
+                    reason: "target-not-found",
+                    hint: "Run `gbot bots list` or `gbot groups list` to inspect available names and IDs."
+                });
+            }
+            throw new GatewayError("Ambiguous name \"" + ref + "\"", {
+                reason: "target-ambiguous",
+                hint: "Multiple targets match; pass the exact id from `gbot bots list` or `gbot groups list`."
+            });
         }
-        async function resolveRef(session, ref, { signal } = {}) {
+        async function resolveRef(session, ref, { signal, appSessionOptions, fallbackToBackend = false } = {}) {
             return resolveFromList(await listAgents(session, {
-                signal
+                signal,
+                appSessionOptions,
+                fallbackToBackend
             }), ref);
         }
         async function createAgent(session, input) {
@@ -25590,36 +26204,99 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             });
             return unwrapOne(data);
         }
-        async function updateAgent(session, ref, patch = {}) {
-            const rec = await resolveRef(session, ref);
+        async function updateAgent(session, ref, patch = {}, extra = {}) {
+            const hasProfilePatch = patch.name !== undefined || patch.description !== undefined || patch.title !== undefined || patch.avatarShape !== undefined || patch.avatarColor !== undefined;
+            const hasClientStatePatch = patch.notifyOnAgentUpdates !== undefined || patch.hiddenFromSidebar !== undefined;
+            const rec = await resolveRef(session, ref, {
+                signal: extra.signal,
+                appSessionOptions: extra.appSessionOptions,
+                fallbackToBackend: !hasProfilePatch && hasClientStatePatch
+            });
             if (patch.name !== undefined && !String(patch.name).trim()) {
                 throw new GatewayError("Name cannot be blank.");
             }
-            const profile = {
-                name: patch.name !== undefined ? String(patch.name).trim() : rec.name,
-                description: patch.description !== undefined ? String(patch.description) : rec.description
-            };
-            if (patch.title !== undefined) profile.title = String(patch.title);
-            if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, AVATAR_SHAPES);
-            if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, AVATAR_COLORS);
-            await gatewayCall(session, "updateAgent", {
-                id: rec.id,
-                profile
-            });
-            if (patch.notifyOnAgentUpdates !== undefined) {
-                await gatewayCall(session, "setAgentNotifyOnUpdates", {
+            if (hasProfilePatch || !hasClientStatePatch) {
+                const profile = {
+                    name: patch.name !== undefined ? String(patch.name).trim() : rec.name,
+                    description: patch.description !== undefined ? String(patch.description) : rec.description
+                };
+                if (patch.title !== undefined) profile.title = String(patch.title);
+                if (patch.avatarShape !== undefined) profile.avatarShape = assertAvatar("shape", patch.avatarShape, AVATAR_SHAPES);
+                if (patch.avatarColor !== undefined) profile.avatarColor = assertAvatar("color", patch.avatarColor, AVATAR_COLORS);
+                await gatewayCall(session, "updateAgent", {
                     id: rec.id,
-                    isEnabled: Boolean(patch.notifyOnAgentUpdates)
+                    profile
+                }, {
+                    signal: extra.signal
                 });
             }
-            if (patch.hiddenFromSidebar !== undefined) {
-                await gatewayCall(session, "setAgentHiddenFromSidebar", {
-                    id: rec.id,
-                    isHidden: Boolean(patch.hiddenFromSidebar)
+            let usedServerClientState = false;
+            if (hasClientStatePatch) {
+                const clientStatePayload = {
+                    agentId: rec.id,
+                    ...patch.notifyOnAgentUpdates !== undefined ? {
+                        notifyOnUpdatesEnabled: Boolean(patch.notifyOnAgentUpdates)
+                    } : {},
+                    ...patch.hiddenFromSidebar !== undefined ? {
+                        hiddenFromSidebar: Boolean(patch.hiddenFromSidebar)
+                    } : {}
+                };
+                const creds = resolveBackendCredentials(session, {
+                    appSessionOptions: extra.appSessionOptions
                 });
+                if (rec.harness === "temporal" && creds) {
+                    await backendCall(creds, "SetGrokBotAgentClientState", clientStatePayload, {
+                        signal: extra.signal
+                    });
+                    usedServerClientState = true;
+                } else {
+                    try {
+                        if (patch.notifyOnAgentUpdates !== undefined) {
+                            await gatewayCall(session, "setAgentNotifyOnUpdates", {
+                                id: rec.id,
+                                isEnabled: Boolean(patch.notifyOnAgentUpdates)
+                            }, {
+                                signal: extra.signal
+                            });
+                        }
+                        if (patch.hiddenFromSidebar !== undefined) {
+                            await gatewayCall(session, "setAgentHiddenFromSidebar", {
+                                id: rec.id,
+                                isHidden: Boolean(patch.hiddenFromSidebar)
+                            }, {
+                                signal: extra.signal
+                            });
+                        }
+                    } catch (boxErr) {
+                        if (isServerBotBoxRejection(boxErr) && creds) {
+                            await backendCall(creds, "SetGrokBotAgentClientState", clientStatePayload, {
+                                signal: extra.signal
+                            });
+                            usedServerClientState = true;
+                        } else {
+                            throw boxErr;
+                        }
+                    }
+                }
             }
-            const fresh = (await listAgents(session)).find((r)=>r.id === rec.id);
-            return fresh || rec;
+            const fresh = (await listAgents(session, {
+                signal: extra.signal,
+                appSessionOptions: extra.appSessionOptions,
+                fallbackToBackend: usedServerClientState
+            })).find((r)=>r.id === rec.id);
+            const merged = fresh || rec;
+            if (usedServerClientState) {
+                return {
+                    ...merged,
+                    ...patch.notifyOnAgentUpdates !== undefined ? {
+                        notifyOnAgentUpdates: Boolean(patch.notifyOnAgentUpdates)
+                    } : {},
+                    ...patch.hiddenFromSidebar !== undefined ? {
+                        hiddenFromSidebar: Boolean(patch.hiddenFromSidebar)
+                    } : {}
+                };
+            }
+            return merged;
         }
         async function deleteAgent(session, ref) {
             const rec = await resolveRef(session, ref);
@@ -25743,10 +26420,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (Object.keys(extras).length && rec?.id) return updateAgent(session, rec.id, extras);
             return rec;
         }
-        async function setGroupMembers(session, groupRef, memberRefs) {
-            const records = await listAgents(session);
-            const group = resolveFromList(records, groupRef);
-            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+        async function applyGroupMembers(session, records, group, memberRefs) {
             const memberAgentIds = normalizeMemberIds(records, memberRefs);
             const data = await gatewayCall(session, "setGroupMembers", {
                 id: group.id,
@@ -25757,6 +26431,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 memberIds: memberAgentIds,
                 isGroup: true
             };
+        }
+        async function setGroupMembers(session, groupRef, memberRefs) {
+            const records = await listAgents(session);
+            const group = resolveFromList(records, groupRef);
+            if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
+            return applyGroupMembers(session, records, group, memberRefs);
         }
         async function addGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -25769,7 +26449,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     member.id
                 ])
             ];
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
         }
         async function removeGroupMember(session, groupRef, memberRef) {
             const records = await listAgents(session);
@@ -25777,26 +26457,420 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!group.isGroup) throw new GatewayError(`"${group.name}" is a bot, not a group.`);
             const member = resolveFromList(records, memberRef);
             const next = group.memberIds.filter((id)=>id !== member.id);
-            return setGroupMembers(session, group.id, next);
+            return applyGroupMembers(session, records, group, next);
+        }
+        const SERVER_USER_MESSAGE_DELIVERIES = new Map([
+            [
+                1,
+                "ACCEPTED_BOX"
+            ],
+            [
+                "1",
+                "ACCEPTED_BOX"
+            ],
+            [
+                "ACCEPTED_BOX",
+                "ACCEPTED_BOX"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_BOX",
+                "ACCEPTED_BOX"
+            ],
+            [
+                2,
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                "2",
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                "ACCEPTED_TEMPORAL",
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_ACCEPTED_TEMPORAL",
+                "ACCEPTED_TEMPORAL"
+            ],
+            [
+                3,
+                "DUPLICATE"
+            ],
+            [
+                "3",
+                "DUPLICATE"
+            ],
+            [
+                "DUPLICATE",
+                "DUPLICATE"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_DUPLICATE",
+                "DUPLICATE"
+            ],
+            [
+                4,
+                "REFUSED"
+            ],
+            [
+                "4",
+                "REFUSED"
+            ],
+            [
+                "REFUSED",
+                "REFUSED"
+            ],
+            [
+                "GROK_BOT_USER_MESSAGE_DELIVERY_REFUSED",
+                "REFUSED"
+            ]
+        ]);
+        const SERVER_SEND_STATUSES = new Map([
+            [
+                1,
+                "not-found"
+            ],
+            [
+                "1",
+                "not-found"
+            ],
+            [
+                "NOT_FOUND",
+                "not-found"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_NOT_FOUND",
+                "not-found"
+            ],
+            [
+                2,
+                "accepted"
+            ],
+            [
+                "2",
+                "accepted"
+            ],
+            [
+                "ACCEPTED",
+                "accepted"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_ACCEPTED",
+                "accepted"
+            ],
+            [
+                3,
+                "rejected"
+            ],
+            [
+                "3",
+                "rejected"
+            ],
+            [
+                "REJECTED",
+                "rejected"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_REJECTED",
+                "rejected"
+            ],
+            [
+                4,
+                "pending"
+            ],
+            [
+                "4",
+                "pending"
+            ],
+            [
+                "PENDING",
+                "pending"
+            ],
+            [
+                "GROK_BOT_SEND_STATUS_PENDING",
+                "pending"
+            ]
+        ]);
+        function normalizeUserMessageDelivery(raw) {
+            if (raw == null) return "UNSPECIFIED";
+            const key = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+            return SERVER_USER_MESSAGE_DELIVERIES.get(key) ?? "UNSPECIFIED";
+        }
+        function normalizeServerSendStatus(raw) {
+            if (raw == null) return "unknown-durability";
+            const key = typeof raw === "string" ? raw.trim().toUpperCase() : raw;
+            return SERVER_SEND_STATUSES.get(key) ?? "unknown-durability";
+        }
+        function detectDeviceTimeZone() {
+            try {
+                const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+                return typeof tz === "string" && tz.length > 0 ? tz : undefined;
+            } catch  {
+                return undefined;
+            }
+        }
+        function resolveBackendCredentials(session, { appSessionOptions } = {}) {
+            const state = reconnectStates.get(session);
+            if (state?.override || hasGatewayOverrideEnv()) {
+                return null;
+            }
+            const effectiveAppOptions = appSessionOptions ?? state?.appSessionOptions;
+            const envToken = accessTokenFromEnv();
+            if (envToken) {
+                return {
+                    accessToken: envToken,
+                    appSessionOptions: effectiveAppOptions
+                };
+            }
+            if (state?.accessToken) {
+                return {
+                    accessToken: state.accessToken,
+                    teamId: state.teamId,
+                    appSessionOptions: effectiveAppOptions
+                };
+            }
+            if (state?.accountKey || state?.fromApp || appSessionOptions !== undefined) {
+                const loadOptions = {
+                    ...effectiveAppOptions,
+                    ...state?.accountKey ? {
+                        expectedAccountKey: state.accountKey
+                    } : {}
+                };
+                try {
+                    const creds = (0, _app_session_js__rspack_import_2.gF)(loadOptions);
+                    if (creds?.accessToken) {
+                        return {
+                            ...creds,
+                            appSessionOptions: effectiveAppOptions
+                        };
+                    }
+                } catch (error) {
+                    if (error && typeof error === "object" && error.code === "ACCOUNT_CHANGED") throw error;
+                    return null;
+                }
+            }
+            return null;
+        }
+        function isServerBotBoxRejection(error) {
+            return error instanceof GatewayError && error.status === 409 && error.reason === "server-bot-unsupported";
+        }
+        function isDefinitiveSendBoxRefusal(error) {
+            return isServerBotBoxRejection(error) || error instanceof GatewayError && error.status === 502 && error.reason === "sand-send-refused";
+        }
+        function assertNoServerRefusal(body, method) {
+            if (!body || typeof body !== "object" || !body.refusal || typeof body.refusal !== "object") return;
+            const refusal = body.refusal;
+            const failureCode = pick(refusal, "failureCode", "failure_code");
+            const refusalMessage = pick(refusal, "message") || failureCode || "refused";
+            const err = new GatewayError(`${method} refused: ${redactSecrets(String(refusalMessage).slice(0, 300))}`, {
+                method,
+                code: failureCode ? String(failureCode) : undefined,
+                reason: "server-request-refused",
+                hint: "The backend refused the request (not applied; inspect the refusal detail before retrying)."
+            });
+            err.delivery = "rejected";
+            throw err;
+        }
+        async function backendCall(credentials, method, payload = {}, { signal, timeZone, preserveDeadlineOnAbort = false } = {}) {
+            assertGatewayActive(signal);
+            const url = (0, _url_policy_js__rspack_import_4.Re)(backendBase(), {
+                kind: "backend"
+            }) + "/aiserver.v1.GrokBotService/" + method;
+            const options = {
+                method: "POST",
+                redirect: "error",
+                signal: gatewayDeadline(preserveDeadlineOnAbort ? undefined : signal),
+                headers: (0, _headers_js__rspack_import_1.iy)(credentials.accessToken, {
+                    teamId: credentials.teamId,
+                    appSessionOptions: credentials.appSessionOptions,
+                    ...timeZone !== undefined ? {
+                        timeZone
+                    } : {},
+                    requestId: (0, node_crypto__rspack_import_0.randomUUID)()
+                }),
+                body: JSON.stringify(payload)
+            };
+            assertGatewayActive(signal);
+            let res, body;
+            try {
+                res = await fetch(url, options);
+                body = await readJson(res);
+            } catch (error) {
+                if (!preserveDeadlineOnAbort) assertGatewayActive(signal);
+                throw wrapFetchError(method, url, error);
+            }
+            if (!preserveDeadlineOnAbort) assertGatewayActive(signal);
+            if (!res.ok) {
+                const detail = body.message || body.error || body.raw || res.statusText;
+                const classified = classifyHttpFailure(method, res.status, res.headers, detail);
+                const suffix = classified.hint ? ` — ${classified.hint}` : "";
+                throw new GatewayError(method + " failed: " + res.status + " " + (0, _url_policy_js__rspack_import_4.fp)(String(detail).slice(0, 300)) + suffix, {
+                    status: res.status,
+                    method,
+                    ...classified
+                });
+            }
+            return body;
+        }
+        async function getServerSendStatus(credentials, { agentId, messageId }, { signal } = {}) {
+            const body = await backendCall(credentials, "GetGrokBotSendStatus", {
+                agentId,
+                messageId
+            }, {
+                signal
+            });
+            const echoEntryId = pick(body, "echoEntryId", "echo_entry_id");
+            const rejectionCode = pick(body, "rejectionCode", "rejection_code");
+            return {
+                status: normalizeServerSendStatus(body.status),
+                ...echoEntryId ? {
+                    echoEntryId: String(echoEntryId)
+                } : {},
+                ...rejectionCode ? {
+                    rejectionCode: String(rejectionCode)
+                } : {}
+            };
+        }
+        async function sendServerUserMessage(credentials, { agentId, prompt, clientNonce, replyToId }, { signal } = {}) {
+            const payload = {
+                agentId,
+                messageId: clientNonce,
+                text: prompt,
+                sentAtMs: String(Date.now()),
+                source: 1,
+                initiator: 1,
+                sendSource: 1
+            };
+            if (replyToId) payload.replyToId = replyToId;
+            const body = await backendCall(credentials, "SendGrokBotUserMessage", payload, {
+                signal,
+                timeZone: detectDeviceTimeZone(),
+                preserveDeadlineOnAbort: true
+            });
+            const delivery = normalizeUserMessageDelivery(body.delivery);
+            if (delivery === "REFUSED") {
+                const refusal = body.refusal && typeof body.refusal === "object" ? body.refusal : {};
+                const failureCode = pick(refusal, "failureCode", "failure_code");
+                const refusalMessage = pick(refusal, "message") || failureCode || "refused";
+                const err = new GatewayError("SendGrokBotUserMessage refused: " + (0, _url_policy_js__rspack_import_4.fp)(String(refusalMessage).slice(0, 300)), {
+                    method: "SendGrokBotUserMessage",
+                    code: failureCode ? String(failureCode) : undefined,
+                    reason: "server-send-refused",
+                    hint: "The backend refused the message (not delivered; inspect the refusal detail before retrying)."
+                });
+                err.delivery = "rejected";
+                throw err;
+            }
+            const accepted = delivery === "ACCEPTED_BOX" || delivery === "ACCEPTED_TEMPORAL" || delivery === "DUPLICATE" || body.dispatched === true;
+            const workflowId = pick(body, "workflowId", "workflow_id");
+            const taskId = pick(body, "taskId", "task_id");
+            return {
+                ...accepted ? {
+                    accepted: true
+                } : {},
+                route: "server",
+                delivery,
+                ...body.dispatched !== undefined ? {
+                    dispatched: Boolean(body.dispatched)
+                } : {},
+                ...body.mode !== undefined ? {
+                    mode: body.mode
+                } : {},
+                ...workflowId ? {
+                    workflowId: String(workflowId)
+                } : {},
+                ...taskId ? {
+                    taskId: String(taskId)
+                } : {}
+            };
         }
         async function sendPrompt(session, ref, prompt, extra = {}) {
             assertGatewayActive(extra.signal);
             const rec = await resolveRef(session, ref, {
                 signal: extra.signal
             });
+            const clientNonce = typeof extra.clientNonce === "string" && extra.clientNonce.trim() ? extra.clientNonce.trim() : (0, node_crypto__rspack_import_0.randomUUID)();
             const body = {
                 agentId: rec.id,
                 prompt,
-                clientNonce: extra.clientNonce || (0, node_crypto__rspack_import_0.randomUUID)()
+                clientNonce
             };
             if (extra.replyToId) body.replyToId = extra.replyToId;
             let data;
-            try {
-                data = await gatewayCall(session, "sendPrompt", body, {
+            let usedServerRoute = false;
+            let serverCredentials = null;
+            const sendViaServer = async (creds)=>{
+                usedServerRoute = true;
+                serverCredentials = creds;
+                return sendServerUserMessage(creds, {
+                    agentId: rec.id,
+                    prompt,
+                    clientNonce: body.clientNonce,
+                    replyToId: extra.replyToId
+                }, {
                     signal: extra.signal
                 });
+            };
+            try {
+                if (rec.harness === "temporal") {
+                    const creds = resolveBackendCredentials(session, {
+                        appSessionOptions: extra.appSessionOptions
+                    });
+                    if (creds) {
+                        data = await sendViaServer(creds);
+                    } else {
+                        data = await gatewayCall(session, "sendPrompt", body, {
+                            signal: extra.signal
+                        });
+                    }
+                } else {
+                    try {
+                        data = await gatewayCall(session, "sendPrompt", body, {
+                            signal: extra.signal
+                        });
+                    } catch (boxErr) {
+                        if (isDefinitiveSendBoxRefusal(boxErr)) {
+                            const creds = resolveBackendCredentials(session, {
+                                appSessionOptions: extra.appSessionOptions
+                            });
+                            if (creds) {
+                                data = await sendViaServer(creds);
+                            } else {
+                                throw boxErr;
+                            }
+                        } else {
+                            throw boxErr;
+                        }
+                    }
+                }
             } catch (err) {
                 const delivery = err?.delivery ?? (err instanceof GatewayError && err.status != null && err.status < 500 ? "rejected" : "unknown");
+                let verification;
+                if (delivery === "unknown" && extra.verify === true) {
+                    verification = await verifySendDelivery(session, rec.id, body.clientNonce, {
+                        signal: extra.signal,
+                        delaysMs: extra.verifyDelaysMs,
+                        serverCredentials: usedServerRoute ? serverCredentials : null
+                    });
+                    if (verification.status === "delivered") {
+                        return {
+                            target: rec,
+                            result: usedServerRoute ? {
+                                route: "server"
+                            } : {},
+                            delivery: "accepted",
+                            clientNonce: body.clientNonce,
+                            messageId: verification.messageId,
+                            verification: {
+                                ...verification,
+                                recoveredFromError: true
+                            }
+                        };
+                    }
+                    if (verification.status === "rejected") {
+                        throw serverStatusRejectedError(verification, rec, body.clientNonce);
+                    }
+                }
                 const error = delivery === "unknown" && err instanceof Error && !/delivery unknown/.test(err.message) ? Object.assign(new Error(err.message, {
                     cause: err
                 }), err, {
@@ -25804,64 +26878,744 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 }) : err;
                 if (error && error.delivery == null) error.delivery = delivery;
                 if (error && error.targetId == null) error.targetId = rec.id;
+                if (error && error.clientNonce == null) error.clientNonce = body.clientNonce;
+                if (error && verification !== undefined) error.verification = verification;
                 if (error !== err) error.message += " (delivery unknown; check the thread before resending)";
                 throw error;
             }
             let messageId = data && typeof data === "object" && typeof data.messageId === "string" ? data.messageId : null;
-            if (!messageId && data && typeof data === "object" && data.accepted === true) {
-                messageId = await transcriptEntryIdForNonce(session, rec.id, body.clientNonce, extra.signal);
+            let verification;
+            if (!messageId && (data && typeof data === "object" && data.accepted === true || extra.verify === true)) {
+                verification = await verifySendDelivery(session, rec.id, body.clientNonce, {
+                    signal: extra.signal,
+                    delaysMs: extra.verifyDelaysMs,
+                    serverCredentials: usedServerRoute ? serverCredentials : null
+                });
+                if (verification.status === "delivered") {
+                    messageId = verification.messageId;
+                } else if (verification.status === "rejected") {
+                    throw serverStatusRejectedError(verification, rec, body.clientNonce);
+                }
             }
             return {
                 target: rec,
                 result: data && typeof data === "object" ? data : {},
                 delivery: messageId ? "accepted" : "unknown",
+                clientNonce: body.clientNonce,
                 ...messageId ? {
                     messageId
+                } : {},
+                ...verification !== undefined ? {
+                    verification
                 } : {}
             };
         }
-        async function transcriptEntryIdForNonce(session, agentId, clientNonce, signal) {
-            try {
-                const data = await gatewayCall(session, "getAgentTranscriptTail", {
+        const DEFAULT_VERIFY_DELAYS_MS = [
+            150,
+            350
+        ];
+        const DEFAULT_SERVER_VERIFY_DELAYS_MS = [
+            150,
+            350,
+            700
+        ];
+        function serverStatusRejectedError(verification, rec, clientNonce) {
+            const detail = verification.rejectionCode ? `: ${verification.rejectionCode}` : "";
+            const err = new GatewayError(`SendGrokBotUserMessage rejected${detail}`, {
+                method: "GetGrokBotSendStatus",
+                code: verification.rejectionCode,
+                reason: "server-send-rejected",
+                hint: "The backend reported the message as rejected (not delivered; inspect the rejection code before retrying)."
+            });
+            err.delivery = "rejected";
+            err.targetId = rec.id;
+            err.clientNonce = clientNonce;
+            err.verification = verification;
+            return err;
+        }
+        function sleepWithSignal(ms, signal) {
+            if (ms <= 0 || signal?.aborted) return Promise.resolve();
+            return new Promise((resolve)=>{
+                const onAbort = ()=>{
+                    clearTimeout(timer);
+                    resolve();
+                };
+                const timer = setTimeout(()=>{
+                    signal?.removeEventListener?.("abort", onAbort);
+                    resolve();
+                }, ms);
+                timer.unref?.();
+                signal?.addEventListener?.("abort", onAbort, {
+                    once: true
+                });
+            });
+        }
+        function entryMatchesNonce(entry, clientNonce) {
+            if (!entry || typeof entry !== "object") return false;
+            if (typeof entry.id !== "string" || !entry.id) return false;
+            if (entry.id === clientNonce) return true;
+            if (entry.clientNonce === clientNonce) return true;
+            if (entry.metadata && typeof entry.metadata === "object" && entry.metadata.clientNonce === clientNonce) {
+                return true;
+            }
+            return false;
+        }
+        async function verifySendInServerStatus(serverCredentials, agentId, clientNonce, { signal, delaysMs = DEFAULT_SERVER_VERIFY_DELAYS_MS } = {}) {
+            const schedule = [
+                0,
+                ...Array.isArray(delaysMs) ? delaysMs : []
+            ];
+            let attempts = 0;
+            let lastStatus = null;
+            for (const delay of schedule){
+                if (signal?.aborted) {
+                    return {
+                        outcome: "aborted",
+                        attempts
+                    };
+                }
+                if (delay > 0) {
+                    await sleepWithSignal(delay, signal);
+                    if (signal?.aborted) {
+                        return {
+                            outcome: "aborted",
+                            attempts
+                        };
+                    }
+                }
+                attempts += 1;
+                try {
+                    const statusResult = await getServerSendStatus(serverCredentials, {
+                        agentId,
+                        messageId: clientNonce
+                    }, {
+                        signal
+                    });
+                    lastStatus = statusResult.status;
+                    if (statusResult.status === "accepted") {
+                        return {
+                            outcome: "delivered",
+                            verification: {
+                                status: "delivered",
+                                checked: true,
+                                method: "sendStatus",
+                                messageId: statusResult.echoEntryId || clientNonce,
+                                attempts
+                            }
+                        };
+                    }
+                    if (statusResult.status === "rejected") {
+                        return {
+                            outcome: "rejected",
+                            verification: {
+                                status: "rejected",
+                                checked: true,
+                                method: "sendStatus",
+                                attempts,
+                                reason: "server-rejected",
+                                ...statusResult.rejectionCode ? {
+                                    rejectionCode: statusResult.rejectionCode
+                                } : {}
+                            }
+                        };
+                    }
+                    if (statusResult.status === "pending") {
+                        continue;
+                    }
+                    return {
+                        outcome: "fallback",
+                        attempts,
+                        lastStatus: statusResult.status
+                    };
+                } catch  {
+                    if (signal?.aborted) {
+                        return {
+                            outcome: "aborted",
+                            attempts
+                        };
+                    }
+                    return {
+                        outcome: "fallback",
+                        attempts,
+                        lastStatus: "error"
+                    };
+                }
+            }
+            if (lastStatus === "pending") {
+                return {
+                    outcome: "pending-exhausted",
+                    verification: {
+                        status: "unknown",
+                        checked: true,
+                        method: "sendStatus",
+                        attempts,
+                        reason: "server-pending"
+                    }
+                };
+            }
+            return {
+                outcome: "fallback",
+                attempts,
+                lastStatus
+            };
+        }
+        async function verifySendDelivery(session, agentId, clientNonce, { signal, delaysMs, serverCredentials = null } = {}) {
+            let priorAttempts = 0;
+            if (serverCredentials && !signal?.aborted) {
+                const serverCheck = await verifySendInServerStatus(serverCredentials, agentId, clientNonce, {
+                    signal,
+                    delaysMs: delaysMs !== undefined ? delaysMs : DEFAULT_SERVER_VERIFY_DELAYS_MS
+                });
+                if (serverCheck.outcome === "delivered" || serverCheck.outcome === "rejected" || serverCheck.outcome === "pending-exhausted") {
+                    return serverCheck.verification;
+                }
+                if (serverCheck.outcome === "aborted") {
+                    return {
+                        status: "unknown",
+                        checked: true,
+                        method: "sendStatus",
+                        attempts: serverCheck.attempts,
+                        reason: "aborted"
+                    };
+                }
+                priorAttempts = serverCheck.attempts;
+            }
+            const transcriptCheck = await verifySendInTranscript(session, agentId, clientNonce, {
+                signal,
+                delaysMs: delaysMs !== undefined ? delaysMs : DEFAULT_VERIFY_DELAYS_MS
+            });
+            return priorAttempts > 0 ? {
+                ...transcriptCheck,
+                attempts: priorAttempts + transcriptCheck.attempts
+            } : transcriptCheck;
+        }
+        async function verifySendInTranscript(session, agentId, clientNonce, { signal, delaysMs = DEFAULT_VERIFY_DELAYS_MS } = {}) {
+            const schedule = [
+                0,
+                ...Array.isArray(delaysMs) ? delaysMs : []
+            ];
+            let attempts = 0;
+            let readFailed = false;
+            for(let i = 0; i < schedule.length; i += 1){
+                const delay = schedule[i];
+                if (signal?.aborted) break;
+                if (delay > 0) {
+                    await sleepWithSignal(delay, signal);
+                    if (signal?.aborted) break;
+                }
+                attempts += 1;
+                const limit = i === schedule.length - 1 && schedule.length > 1 ? 100 : 50;
+                try {
+                    const data = await gatewayCall(session, "getAgentTranscriptTail", {
+                        id: agentId,
+                        limit
+                    }, {
+                        signal
+                    });
+                    const entries = data && Array.isArray(data.entries) ? data.entries : [];
+                    const hit = entries.find((e)=>entryMatchesNonce(e, clientNonce));
+                    if (hit) {
+                        return {
+                            status: "delivered",
+                            checked: true,
+                            method: "clientNonce",
+                            messageId: hit.id,
+                            attempts
+                        };
+                    }
+                    readFailed = false;
+                } catch (error) {
+                    readFailed = true;
+                    if (signal?.aborted || error instanceof GatewayError && error.status != null && error.status >= 400 && error.status < 500) {
+                        break;
+                    }
+                }
+            }
+            return {
+                status: "unknown",
+                checked: true,
+                attempts,
+                reason: signal?.aborted ? "aborted" : readFailed ? "transcript-read-failed" : "nonce-not-found"
+            };
+        }
+        function parseOptionalNonNegativeInt(value, label) {
+            if (value === undefined || value === null) return undefined;
+            const num = Number(value);
+            if (!Number.isInteger(num) || num < 0) {
+                throw new GatewayError(`${label} must be a non-negative integer.`);
+            }
+            return num;
+        }
+        function parseOptionalTimestampMs(value, label) {
+            if (value === undefined || value === null) return undefined;
+            if (typeof value === "number") {
+                if (!Number.isFinite(value) || value < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return Math.trunc(value);
+            }
+            const str = String(value).trim();
+            if (!str) return undefined;
+            if (/^\d+$/.test(str)) {
+                const num = Number(str);
+                if (!Number.isSafeInteger(num) || num < 0) throw new GatewayError(`${label} must be a valid timestamp.`);
+                return num;
+            }
+            const parsed = Date.parse(str);
+            if (!Number.isFinite(parsed) || parsed < 0) {
+                throw new GatewayError(`Invalid ${label} timestamp "${value}". Use ISO-8601 or epoch milliseconds.`);
+            }
+            return parsed;
+        }
+        async function fetchTranscriptPageById(session, agentId, limit, { beforeSeq, sinceMs, untilMs, signal } = {}) {
+            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
+            const seq = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const since = parseOptionalTimestampMs(sinceMs, "since");
+            const until = parseOptionalTimestampMs(untilMs, "until");
+            if (since !== undefined && until !== undefined && since > until) {
+                throw new GatewayError("since must be earlier than or equal to until.");
+            }
+            if (since !== undefined || until !== undefined) {
+                const body = {
                     id: agentId,
-                    limit: 20
-                }, {
+                    limit: bounded,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...since !== undefined ? {
+                        sinceMs: since
+                    } : {},
+                    untilMs: until !== undefined ? until : Date.now()
+                };
+                return gatewayCall(session, "getAgentTranscriptPage", body, {
                     signal
                 });
-                const entries = data && Array.isArray(data.entries) ? data.entries : [];
-                const hit = entries.find((e)=>e && e.clientNonce === clientNonce && typeof e.id === "string" && e.id);
-                return hit ? hit.id : null;
-            } catch  {
-                return null;
             }
-        }
-        async function getTranscriptTail(session, ref, limit = 40) {
-            const rec = await resolveRef(session, ref);
-            const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
-            const data = await gatewayCall(session, "getAgentTranscriptTail", {
-                id: rec.id,
-                limit: bounded
+            const body = {
+                id: agentId,
+                limit: bounded,
+                ...seq !== undefined ? {
+                    beforeSeq: seq
+                } : {}
+            };
+            return gatewayCall(session, "getAgentTranscriptTail", body, {
+                signal
             });
+        }
+        async function getTranscriptTail(session, ref, limit = 40, options = {}) {
+            const rec = await resolveRef(session, ref, {
+                signal: options?.signal
+            });
+            const data = await fetchTranscriptPageById(session, rec.id, limit, options);
             return {
                 target: rec,
                 transcript: data
             };
         }
-        async function getThread(session, ref, rootId) {
-            const rec = await resolveRef(session, ref);
+        async function exportTranscript(session, ref, options = {}) {
+            const { beforeSeq, sinceMs, untilMs, limit = 500, maxPages = 25, pageSize = 200, signal } = options;
+            const maxEntries = Math.min(Math.max(Math.trunc(Number(limit) || 500), 1), 5000);
+            const boundedPages = Math.min(Math.max(Math.trunc(Number(maxPages) || 25), 1), 100);
+            const boundedPageSize = Math.min(Math.max(Math.trunc(Number(pageSize) || 200), 1), 200);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            let cursor = parseOptionalNonNegativeInt(beforeSeq, "beforeSeq");
+            const seenIds = new Set();
+            const collected = [];
+            let pages = 0;
+            let truncated = false;
+            let nextBeforeSeq;
+            for(let pageIndex = 0; pageIndex < boundedPages; pageIndex += 1){
+                assertGatewayActive(signal);
+                const remaining = maxEntries - collected.length;
+                if (remaining <= 0) {
+                    truncated = nextBeforeSeq !== undefined;
+                    break;
+                }
+                const reqLimit = Math.min(boundedPageSize, remaining);
+                const data = await fetchTranscriptPageById(session, target.id, reqLimit, {
+                    beforeSeq: cursor,
+                    sinceMs,
+                    untilMs,
+                    signal
+                });
+                pages += 1;
+                const rawEntries = Array.isArray(data?.entries) ? data.entries : [];
+                const deduped = [];
+                for (const entry of rawEntries){
+                    const id = sourceEntryId(entry);
+                    if (id) {
+                        if (seenIds.has(id)) continue;
+                        seenIds.add(id);
+                    }
+                    deduped.push(entry);
+                }
+                if (deduped.length > 0) {
+                    collected.unshift(...deduped);
+                }
+                const rawNext = data?.nextBeforeSeq;
+                const candidateNext = typeof rawNext === "number" && Number.isInteger(rawNext) && rawNext > 0 ? rawNext : undefined;
+                if (candidateNext === undefined || cursor !== undefined && candidateNext >= cursor) {
+                    nextBeforeSeq = undefined;
+                    break;
+                }
+                nextBeforeSeq = candidateNext;
+                cursor = candidateNext;
+                if (collected.length >= maxEntries || pageIndex === boundedPages - 1) {
+                    truncated = true;
+                    break;
+                }
+            }
+            const finalEntries = collected.length > maxEntries ? collected.slice(-maxEntries) : collected;
+            return {
+                target,
+                entries: finalEntries,
+                pages,
+                truncated,
+                ...nextBeforeSeq !== undefined ? {
+                    nextBeforeSeq
+                } : {}
+            };
+        }
+        function normalizeServerSearchMatch(raw) {
+            if (!raw || typeof raw !== "object") return null;
+            const agentId = pick(raw, "agentId", "agent_id") || "";
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = raw.role === "user" ? "user" : typeof raw.role === "string" && raw.role ? raw.role : "assistant";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        function normalizeBoxSearchMatch(raw, fallbackAgentId) {
+            if (!raw || typeof raw !== "object") return null;
+            const entryId = pick(raw, "entryId", "entry_id", "id") || "";
+            if (!entryId) return null;
+            const agentId = pick(raw, "agentId", "agent_id") || fallbackAgentId || "";
+            const seqRaw = pick(raw, "seq");
+            const seq = seqRaw !== undefined && Number.isFinite(Number(seqRaw)) ? Number(seqRaw) : undefined;
+            const tsRaw = pick(raw, "timestampMs", "timestamp_ms");
+            const timestampMs = tsRaw !== undefined && Number.isFinite(Number(tsRaw)) ? Number(tsRaw) : undefined;
+            const role = typeof raw.role === "string" && raw.role ? raw.role : typeof raw.kind === "string" && raw.kind ? raw.kind : "message";
+            const snippet = typeof raw.snippet === "string" ? raw.snippet : typeof raw.text === "string" ? raw.text : typeof raw.content === "string" ? raw.content : raw.message && typeof raw.message === "object" && typeof raw.message.content === "string" ? raw.message.content : typeof raw.preview === "string" ? raw.preview : "";
+            return {
+                ...agentId ? {
+                    agentId: String(agentId)
+                } : {},
+                entryId: String(entryId),
+                ...seq !== undefined ? {
+                    seq
+                } : {},
+                role,
+                ...timestampMs !== undefined ? {
+                    timestampMs
+                } : {},
+                snippet
+            };
+        }
+        async function searchTranscripts(session, query, options = {}) {
+            const q = String(query ?? "").trim();
+            if (!q) throw new GatewayError("Search query cannot be empty.");
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(options.limit) || 20), 1), 200);
+            const seq = parseOptionalNonNegativeInt(options.beforeSeq, "beforeSeq");
+            const continuation = typeof options.continuation === "string" && options.continuation.trim() ? options.continuation.trim() : undefined;
+            const { signal, appSessionOptions } = options;
+            assertGatewayActive(signal);
+            const searchViaServer = async (creds, agentId)=>{
+                const payload = {
+                    target: 1,
+                    query: q,
+                    limit: boundedLimit,
+                    ...agentId ? {
+                        agentId
+                    } : {},
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    ...continuation ? {
+                        continuation
+                    } : {}
+                };
+                const data = await backendCall(creds, "SearchGrokBotTranscripts", payload, {
+                    signal
+                });
+                const rawMatches = Array.isArray(data?.messageMatches) ? data.messageMatches : Array.isArray(data?.message_matches) ? data.message_matches : [];
+                const matches = rawMatches.map(normalizeServerSearchMatch).filter(Boolean);
+                const nextCont = pick(data, "continuation");
+                const complete = Boolean(data?.complete);
+                const coverage = nextCont ? "resumable" : complete ? "complete" : "recent";
+                return {
+                    route: "server",
+                    query: q,
+                    matches,
+                    coverage,
+                    complete,
+                    ...nextCont ? {
+                        continuation: String(nextCont)
+                    } : {}
+                };
+            };
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            if (options.target === undefined || options.target === null || String(options.target).trim() === "") {
+                if (!creds) {
+                    throw new GatewayError("Global cloud search requires active Grok Bot account credentials or CURSOR_ACCESS_TOKEN (or pass a target bot/group to search via the box gateway).", {
+                        method: "SearchGrokBotTranscripts",
+                        reason: "auth-failed",
+                        hint: "Sign in to Grok Bot desktop, set CURSOR_ACCESS_TOKEN, or pass a <target> bot/group name."
+                    });
+                }
+                return searchViaServer(creds, undefined);
+            }
+            const target = await resolveRef(session, options.target, {
+                signal,
+                appSessionOptions,
+                fallbackToBackend: true
+            });
+            if ((target.harness === "temporal" || continuation !== undefined) && creds) {
+                const out = await searchViaServer(creds, target.id);
+                return {
+                    ...out,
+                    target
+                };
+            }
+            try {
+                const data = await gatewayCall(session, "searchConversation", {
+                    agentId: target.id,
+                    query: q,
+                    ...seq !== undefined ? {
+                        beforeSeq: seq
+                    } : {},
+                    limit: boundedLimit
+                }, {
+                    signal
+                });
+                const rawList = Array.isArray(data) ? data : Array.isArray(data?.matches) ? data.matches : Array.isArray(data?.entries) ? data.entries : Array.isArray(data?.results) ? data.results : [];
+                const matches = rawList.map((m)=>normalizeBoxSearchMatch(m, target.id)).filter(Boolean);
+                const nextBeforeSeq = typeof data?.nextBeforeSeq === "number" && Number.isInteger(data.nextBeforeSeq) && data.nextBeforeSeq > 0 ? data.nextBeforeSeq : undefined;
+                return {
+                    route: "box",
+                    target,
+                    query: q,
+                    matches,
+                    coverage: nextBeforeSeq !== undefined ? "resumable" : "complete",
+                    complete: nextBeforeSeq === undefined,
+                    ...nextBeforeSeq !== undefined ? {
+                        nextBeforeSeq
+                    } : {}
+                };
+            } catch (boxErr) {
+                if (creds && boxErr instanceof GatewayError && (isServerBotBoxRejection(boxErr) || BACKEND_FALLBACK_REASONS.has(boxErr.reason))) {
+                    const out = await searchViaServer(creds, target.id);
+                    return {
+                        ...out,
+                        target
+                    };
+                }
+                throw boxErr;
+            }
+        }
+        async function getThread(session, ref, rootId, options = {}) {
+            const rec = await resolveRef(session, ref, {
+                signal: options?.signal
+            });
             const data = await gatewayCall(session, "getAgentThread", {
                 id: rec.id,
                 rootId
+            }, {
+                signal: options?.signal
             });
             return {
                 target: rec,
                 thread: data
             };
         }
-        async function listGrokApprovals(session, ref) {
-            const { target, transcript } = await getTranscriptTail(session, ref, 200);
+        const WAIT_DEFAULT_TIMEOUT_MS = 60000;
+        const WAIT_MAX_TIMEOUT_MS = 600000;
+        const WAIT_DEFAULT_INTERVAL_MS = 1500;
+        const WAIT_MIN_INTERVAL_MS = 50;
+        const WAIT_MAX_INTERVAL_MS = 30000;
+        function lastEntryId(entries, fallback = "") {
+            for(let i = entries.length - 1; i >= 0; i -= 1){
+                const id = sourceEntryId(entries[i]);
+                if (id) return id;
+            }
+            return fallback;
+        }
+        function isBotReplyEntry(entry) {
+            if (!entry || typeof entry !== "object") return false;
+            if (entry.role === "user" || entry.kind === "user-message") return false;
+            if (grokApproval(entry)) return false;
+            if (entry.kind === "send-message") {
+                const type = entry.message && typeof entry.message === "object" ? entry.message.type : undefined;
+                if (type === "auto-review-approval" || type === "local-tool-permission") return false;
+                return true;
+            }
+            if (entry.role === "assistant" || entry.role === "bot" || entry.role === "agent") return true;
+            if (entry.kind === "assistant-message") return true;
+            return false;
+        }
+        async function waitForReply(session, ref, options = {}) {
+            const { after, clientNonce, timeoutMs = WAIT_DEFAULT_TIMEOUT_MS, intervalMs = WAIT_DEFAULT_INTERVAL_MS, limit = 40, signal } = options;
+            if (after !== undefined && clientNonce !== undefined) {
+                throw new GatewayError("Specify either after or clientNonce, not both.");
+            }
+            const boundedTimeoutMs = Math.min(Math.max(Math.trunc(Number(timeoutMs) || WAIT_DEFAULT_TIMEOUT_MS), 1), WAIT_MAX_TIMEOUT_MS);
+            const boundedIntervalMs = Math.min(Math.max(Math.trunc(Number(intervalMs) || WAIT_DEFAULT_INTERVAL_MS), WAIT_MIN_INTERVAL_MS), WAIT_MAX_INTERVAL_MS);
+            const boundedLimit = Math.min(Math.max(Math.trunc(Number(limit) || 40), 1), 200);
+            assertGatewayActive(signal);
+            const target = await resolveRef(session, ref, {
+                signal
+            });
+            const startedAt = Date.now();
+            const deadline = startedAt + boundedTimeoutMs;
+            let polls = 0;
+            let lastCursor = typeof after === "string" ? after : "";
+            let baselineCaptured = after !== undefined || clientNonce !== undefined;
+            let baselineCursor = typeof after === "string" ? after : "";
+            let lastError;
+            for(;;){
+                if (signal?.aborted) {
+                    return {
+                        status: "aborted",
+                        target,
+                        cursor: lastCursor,
+                        polls,
+                        elapsedMs: Date.now() - startedAt
+                    };
+                }
+                polls += 1;
+                try {
+                    const data = await gatewayCall(session, "getAgentTranscriptTail", {
+                        id: target.id,
+                        limit: boundedLimit
+                    }, {
+                        signal
+                    });
+                    const entries = Array.isArray(data?.entries) ? data.entries : [];
+                    lastCursor = lastEntryId(entries, lastCursor);
+                    lastError = undefined;
+                    let incoming = [];
+                    let nonceRequestId;
+                    if (after !== undefined) {
+                        const idx = entries.findIndex((entry)=>sourceEntryId(entry) === after);
+                        if (idx === -1) {
+                            return {
+                                status: "gap-reset",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt
+                            };
+                        }
+                        incoming = entries.slice(idx + 1);
+                    } else if (clientNonce !== undefined) {
+                        const idx = entries.findIndex((entry)=>entryMatchesNonce(entry, clientNonce));
+                        if (idx !== -1) {
+                            const anchor = entries[idx];
+                            if (typeof anchor?.requestId === "string" && anchor.requestId) {
+                                nonceRequestId = anchor.requestId;
+                            }
+                            incoming = entries.slice(idx + 1);
+                        }
+                    } else if (!baselineCaptured) {
+                        baselineCursor = lastEntryId(entries, "");
+                        baselineCaptured = true;
+                    } else if (baselineCursor === "") {
+                        incoming = entries;
+                    } else {
+                        const idx = entries.findIndex((entry)=>sourceEntryId(entry) === baselineCursor);
+                        if (idx === -1) {
+                            return {
+                                status: "gap-reset",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt
+                            };
+                        }
+                        incoming = entries.slice(idx + 1);
+                    }
+                    if (incoming.length > 0) {
+                        let replies = incoming.filter(isBotReplyEntry);
+                        if (nonceRequestId && replies.some((entry)=>entry.requestId === nonceRequestId)) {
+                            replies = replies.filter((entry)=>entry.requestId === nonceRequestId);
+                        }
+                        if (replies.length > 0) {
+                            return {
+                                status: "replied",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt,
+                                reply: replies[replies.length - 1],
+                                entries: replies
+                            };
+                        }
+                        const approvals = incoming.map(grokApproval).filter(Boolean);
+                        if (approvals.length > 0) {
+                            return {
+                                status: "needs-approval",
+                                target,
+                                cursor: lastCursor,
+                                polls,
+                                elapsedMs: Date.now() - startedAt,
+                                approval: approvals[0]
+                            };
+                        }
+                    }
+                } catch (error) {
+                    if (signal?.aborted) {
+                        return {
+                            status: "aborted",
+                            target,
+                            cursor: lastCursor,
+                            polls,
+                            elapsedMs: Date.now() - startedAt
+                        };
+                    }
+                    if (error instanceof GatewayError && error.status != null && error.status >= 400 && error.status < 500 && error.status !== 429) {
+                        throw error;
+                    }
+                    lastError = redactSecrets(error instanceof Error ? error.message : String(error));
+                }
+                const remaining = deadline - Date.now();
+                if (remaining <= 0) {
+                    return {
+                        status: "timeout",
+                        target,
+                        cursor: lastCursor,
+                        polls,
+                        elapsedMs: Date.now() - startedAt,
+                        ...lastError ? {
+                            lastError
+                        } : {}
+                    };
+                }
+                await sleepWithSignal(Math.min(boundedIntervalMs, remaining), signal);
+            }
+        }
+        async function readGrokApprovals(session, ref, options = {}) {
+            const { target, transcript } = await getTranscriptTail(session, ref, 200, options);
             if (!Array.isArray(transcript?.entries) || transcript.entries.length > 200) throw new GatewayError("Invalid approval transcript coverage");
             return {
+                record: target,
                 target: {
                     id: target.id,
                     name: target.name
@@ -25870,29 +27624,350 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 coverage: "Latest 200 transcript entries only; older requests require the owning Grok UI."
             };
         }
-        async function respondGrokApproval(session, ref, input) {
+        async function listGrokApprovals(session, ref, options = {}) {
+            const { target, approvals, coverage } = await readGrokApprovals(session, ref, options);
+            return {
+                target,
+                approvals,
+                coverage
+            };
+        }
+        async function respondGrokApproval(session, ref, input, extra = {}) {
             const { entryId, requestId, decision } = grokApprovalResponseSchema.parse({
                 ...input,
                 target: ref
             });
-            const { target, approvals } = await listGrokApprovals(session, ref);
+            const { record, target, approvals } = await readGrokApprovals(session, ref, {
+                signal: extra.signal
+            });
             const matches = approvals.filter((card)=>card.entryId === entryId && card.requestId === requestId);
             if (matches.length !== 1) throw new GatewayError("Stale, foreign or unsupported Grok approval; refresh pending requests or use the owning Grok UI");
             const approval = matches[0];
             if (decision === "accept" && approval.truncated) throw new GatewayError("Approval details are truncated; acceptance requires the owning Grok UI");
             const local = approval.type === "local-tool-permission";
-            await gatewayCall(session, local ? "resolveLocalToolPermission" : "resolveAutoReviewApproval", {
-                agentId: target.id,
-                entryId,
-                requestId,
-                resolution: local ? decision === "accept" ? "allow-once" : "deny" : decision === "accept" ? "approved" : "denied"
+            const resolveViaServer = async (creds)=>{
+                if (local) {
+                    const body = await backendCall(creds, "ResolveGrokBotLocalToolPermission", {
+                        agentId: target.id,
+                        entryId,
+                        requestId,
+                        resolution: decision === "accept" ? 1 : 2
+                    }, {
+                        signal: extra.signal
+                    });
+                    assertNoServerRefusal(body, "ResolveGrokBotLocalToolPermission");
+                } else {
+                    await backendCall(creds, "ResolveGrokBotAutoReviewApproval", {
+                        agentId: target.id,
+                        requestId,
+                        resolution: decision === "accept" ? 1 : 2,
+                        approvalPlatform: "desktop"
+                    }, {
+                        signal: extra.signal
+                    });
+                }
+            };
+            let usedServerRoute = false;
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions: extra.appSessionOptions
             });
+            if (record.harness === "temporal" && creds) {
+                await resolveViaServer(creds);
+                usedServerRoute = true;
+            } else {
+                try {
+                    await gatewayCall(session, local ? "resolveLocalToolPermission" : "resolveAutoReviewApproval", {
+                        agentId: target.id,
+                        entryId,
+                        requestId,
+                        resolution: local ? decision === "accept" ? "allow-once" : "deny" : decision === "accept" ? "approved" : "denied"
+                    }, {
+                        signal: extra.signal
+                    });
+                } catch (boxErr) {
+                    if (isServerBotBoxRejection(boxErr) && creds) {
+                        await resolveViaServer(creds);
+                        usedServerRoute = true;
+                    } else {
+                        throw boxErr;
+                    }
+                }
+            }
             return {
                 target,
                 entryId,
                 requestId,
                 decision,
-                delivery: "accepted"
+                delivery: "accepted",
+                ...usedServerRoute ? {
+                    route: "server"
+                } : {}
+            };
+        }
+        async function runSessionControl(session, ref, { boxMethod, serverMethod, buildServerPayload, sessionId, signal, appSessionOptions }) {
+            assertGatewayActive(signal);
+            const rec = await resolveRef(session, ref, {
+                signal,
+                appSessionOptions,
+                fallbackToBackend: true
+            });
+            const normalizedSessionId = typeof sessionId === "string" && sessionId.trim() ? sessionId.trim() : undefined;
+            const boxPayload = {
+                id: rec.id,
+                ...normalizedSessionId ? {
+                    sessionId: normalizedSessionId
+                } : {}
+            };
+            const serverPayload = buildServerPayload(rec.id, normalizedSessionId);
+            const creds = resolveBackendCredentials(session, {
+                appSessionOptions
+            });
+            let route = "box";
+            let data;
+            if (rec.harness === "temporal" && creds) {
+                route = "server";
+                data = await backendCall(creds, serverMethod, serverPayload, {
+                    signal
+                });
+            } else {
+                try {
+                    data = await gatewayCall(session, boxMethod, boxPayload, {
+                        signal
+                    });
+                } catch (boxErr) {
+                    if (isServerBotBoxRejection(boxErr) && creds) {
+                        route = "server";
+                        data = await backendCall(creds, serverMethod, serverPayload, {
+                            signal
+                        });
+                    } else {
+                        throw boxErr;
+                    }
+                }
+            }
+            return {
+                target: rec,
+                route,
+                data: data && typeof data === "object" ? data : {},
+                ...normalizedSessionId ? {
+                    sessionId: normalizedSessionId
+                } : {}
+            };
+        }
+        async function interruptAgentRun(session, ref, options = {}) {
+            const out = await runSessionControl(session, ref, {
+                boxMethod: "interruptAgentRun",
+                serverMethod: "InterruptGrokBotAgentRun",
+                buildServerPayload: (agentId, sessionId)=>({
+                        agentId,
+                        reason: "user_interrupt",
+                        ...sessionId ? {
+                            sessionId
+                        } : {}
+                    }),
+                ...options
+            });
+            return {
+                target: out.target,
+                route: out.route,
+                hadActiveRun: Boolean(out.data.hadActiveRun ?? out.data.had_active_run ?? false),
+                ...out.sessionId ? {
+                    sessionId: out.sessionId
+                } : {}
+            };
+        }
+        async function startFreshConversation(session, ref, options = {}) {
+            const out = await runSessionControl(session, ref, {
+                boxMethod: "startFreshConversation",
+                serverMethod: "StartFreshGrokBotConversation",
+                buildServerPayload: (agentId, sessionId)=>({
+                        agentId,
+                        ...sessionId ? {
+                            sessionId
+                        } : {}
+                    }),
+                ...options
+            });
+            return {
+                target: out.target,
+                route: out.route,
+                ok: true,
+                ...out.sessionId ? {
+                    sessionId: out.sessionId
+                } : {}
+            };
+        }
+        async function rollBackConversation(session, ref, options = {}) {
+            const out = await runSessionControl(session, ref, {
+                boxMethod: "rollBackConversation",
+                serverMethod: "RollBackGrokBotConversation",
+                buildServerPayload: (agentId, sessionId)=>({
+                        agentId,
+                        ...sessionId ? {
+                            sessionId
+                        } : {}
+                    }),
+                ...options
+            });
+            return {
+                target: out.target,
+                route: out.route,
+                ok: true,
+                ...out.sessionId ? {
+                    sessionId: out.sessionId
+                } : {}
+            };
+        }
+        const PROBE_TIMEOUT_MS = 10000;
+        function probeDeadline(signal, timeoutMs = PROBE_TIMEOUT_MS) {
+            const timeout = AbortSignal.timeout(timeoutMs);
+            return signal ? AbortSignal.any([
+                signal,
+                timeout
+            ]) : timeout;
+        }
+        async function probeGateway({ signal, appSessionOptions, timeoutMs = PROBE_TIMEOUT_MS } = {}) {
+            const connectStart = Date.now();
+            let session;
+            try {
+                session = await connectGateway({
+                    signal,
+                    appSessionOptions
+                });
+            } catch (error) {
+                return {
+                    ok: false,
+                    connected: false,
+                    connectMs: Date.now() - connectStart,
+                    error: redactSecrets(error instanceof Error ? error.message : String(error)),
+                    ...error && typeof error === "object" && typeof error.code === "string" ? {
+                        code: error.code
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.reason === "string" ? {
+                        reason: error.reason
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.status === "number" ? {
+                        status: error.status
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.hint === "string" ? {
+                        hint: error.hint
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.causeSummary === "string" ? {
+                        causeSummary: error.causeSummary
+                    } : {}
+                };
+            }
+            const connectMs = Date.now() - connectStart;
+            const healthStart = Date.now();
+            let health;
+            let healthUrl = `${String(session.gatewayUrl || "").replace(/\/$/, "")}/health`;
+            try {
+                const base = assertAllowedCredentialUrl(session.gatewayUrl, {
+                    kind: "gateway"
+                });
+                healthUrl = `${base}/health`;
+                const headers = {
+                    ...requestHeaders(session)
+                };
+                delete headers["content-type"];
+                const res = await fetch(healthUrl, {
+                    method: "GET",
+                    redirect: "error",
+                    signal: probeDeadline(signal, timeoutMs),
+                    headers
+                });
+                const text = await readTextCapped(res, 65536).catch(()=>"");
+                const latencyMs = Date.now() - healthStart;
+                if (res.ok) {
+                    health = {
+                        ok: true,
+                        status: res.status,
+                        latencyMs
+                    };
+                } else {
+                    const classified = classifyHttpFailure("health", res.status, res.headers, text);
+                    health = {
+                        ok: false,
+                        status: res.status,
+                        latencyMs,
+                        ...classified.reason ? {
+                            reason: classified.reason
+                        } : {},
+                        ...classified.hint ? {
+                            hint: classified.hint
+                        } : {}
+                    };
+                }
+            } catch (error) {
+                const wrapped = wrapFetchError("health", healthUrl, error);
+                health = {
+                    ok: false,
+                    latencyMs: Date.now() - healthStart,
+                    error: redactSecrets(wrapped instanceof Error ? wrapped.message : String(wrapped)),
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.code === "string" ? {
+                        code: wrapped.code
+                    } : {},
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.reason === "string" ? {
+                        reason: wrapped.reason
+                    } : {},
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.hint === "string" ? {
+                        hint: wrapped.hint
+                    } : {},
+                    ...wrapped && typeof wrapped === "object" && typeof wrapped.causeSummary === "string" ? {
+                        causeSummary: wrapped.causeSummary
+                    } : {}
+                };
+            }
+            const listStart = Date.now();
+            let listResult;
+            try {
+                const agents = await listAgents(session, {
+                    signal: probeDeadline(signal, timeoutMs)
+                });
+                const latencyMs = Date.now() - listStart;
+                const bots = agents.filter((a)=>!a.isGroup);
+                const groups = agents.filter((a)=>a.isGroup);
+                const harnesses = {};
+                for (const bot of bots){
+                    const key = bot.harness || "unknown";
+                    harnesses[key] = (harnesses[key] || 0) + 1;
+                }
+                listResult = {
+                    ok: true,
+                    latencyMs,
+                    total: agents.length,
+                    bots: bots.length,
+                    groups: groups.length,
+                    harnesses
+                };
+            } catch (error) {
+                listResult = {
+                    ok: false,
+                    latencyMs: Date.now() - listStart,
+                    error: redactSecrets(error instanceof Error ? error.message : String(error)),
+                    ...error && typeof error === "object" && typeof error.code === "string" ? {
+                        code: error.code
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.reason === "string" ? {
+                        reason: error.reason
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.status === "number" ? {
+                        status: error.status
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.hint === "string" ? {
+                        hint: error.hint
+                    } : {},
+                    ...error && typeof error === "object" && typeof error.causeSummary === "string" ? {
+                        causeSummary: error.causeSummary
+                    } : {}
+                };
+            }
+            return {
+                ok: Boolean(listResult.ok),
+                connected: true,
+                connectMs,
+                health,
+                listAgents: listResult
             };
         }
         __webpack_require__.d(__webpack_exports__, {
@@ -25976,14 +28051,26 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return normalizeHeaderMap(parsed);
         }
+        function firstHeaderToken(...values) {
+            for (const value of values){
+                if (value == null) continue;
+                const str = String(value).trim();
+                if (str) return str;
+            }
+            return "";
+        }
         function headersFromEnsureSandbox(body) {
             if (!body || typeof body !== "object") return {};
             const mapped = normalizeHeaderMap(body.gatewayHeaders || body.gateway_headers);
-            if (Object.keys(mapped).length) return mapped;
-            const token = body.anyrunNetworkToken || body.anyrun_network_token || body.networkToken;
-            return token ? {
-                "x-anyrun-network-token": String(token)
-            } : {};
+            const networkToken = firstHeaderToken(body.anyrunNetworkToken, body.anyrun_network_token, body.networkToken);
+            if (networkToken && !mapped["x-anyrun-network-token"]) {
+                mapped["x-anyrun-network-token"] = networkToken;
+            }
+            const portToken = firstHeaderToken(body.gatewayPortToken, body.gateway_port_token, body.anyrunPortToken, body.anyrun_port_token);
+            if (portToken && !mapped["x-anyrun-port-token"]) {
+                mapped["x-anyrun-port-token"] = portToken;
+            }
+            return mapped;
         }
         function headersFromEnv() {
             return parseGatewayHeaders(process.env.GROK_BOT_GATEWAY_HEADERS);
@@ -25994,30 +28081,42 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 ...envHeaders || {}
             };
         }
-        function requestHeaders(session) {
+        function requestHeaders1(session) {
             return {
                 "content-type": "application/json",
                 authorization: "Bearer " + session.gatewayToken,
                 ...session.gatewayHeaders || {}
             };
         }
-        function ensureSandboxHeaders(accessToken) {
+        function ensureSandboxHeaders(accessToken, appSessionOptions) {
             return {
                 "content-type": "application/json",
                 "connect-protocol-version": "1",
                 authorization: "Bearer " + accessToken,
                 "x-cursor-client-type": "sand",
-                "x-cursor-client-version": process.env.SAND_CLIENT_VERSION || (0, _app_session_js__rspack_import_0.AO)() || "0.20.0",
+                "x-cursor-client-version": process.env.SAND_CLIENT_VERSION || (0, _app_session_js__rspack_import_0.AO)(appSessionOptions) || "0.20.0",
                 "x-sand-box-namespace": process.env.SAND_BOX_NAMESPACE || "prod"
             };
         }
+        function backendRpcHeaders(accessToken, { teamId, appSessionOptions, timeZone, requestId } = {}) {
+            const headers = {
+                ...ensureSandboxHeaders(accessToken, appSessionOptions),
+                "x-cursor-client-os": process.platform,
+                "x-cursor-client-source": "sand-desktop"
+            };
+            if (teamId !== undefined) headers["x-cursor-team-id"] = String(teamId);
+            if (timeZone) headers["x-cursor-timezone"] = String(timeZone);
+            if (requestId) headers["x-request-id"] = String(requestId);
+            return headers;
+        }
         __webpack_require__.d(__webpack_exports__, {
-            A1: ()=>requestHeaders,
+            A1: ()=>requestHeaders1,
             Ew: ()=>headersFromEnsureSandbox,
             _6: ()=>ensureSandboxHeaders,
             bQ: ()=>mergeGatewayHeaders,
             dk: ()=>normalizeHeaderMap,
-            gx: ()=>headersFromEnv
+            gx: ()=>headersFromEnv,
+            iy: ()=>backendRpcHeaders
         });
     },
     "./src/core/relay/codex.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
@@ -26420,35 +28519,125 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
     },
     "./src/core/relay/engine.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
         var node_crypto__rspack_import_0 = __webpack_require__("node:crypto");
-        var node_os__rspack_import_1 = __webpack_require__("node:os");
-        var node_path__rspack_import_2 = __webpack_require__("node:path");
-        var _state_js__rspack_import_3 = __webpack_require__("./src/core/relay/state.js");
-        var _codex_js__rspack_import_4 = __webpack_require__("./src/core/relay/codex.js");
-        var _records_js__rspack_import_5 = __webpack_require__("./src/core/relay/records.js");
-        var _intake_js__rspack_import_6 = __webpack_require__("./src/core/relay/intake.js");
-        var _sender_prefix_js__rspack_import_7 = __webpack_require__("./src/core/sender-prefix.js");
-        var _completion_js__rspack_import_8 = __webpack_require__("./src/core/relay/completion.js");
-        var _detail_js__rspack_import_10 = __webpack_require__("./src/core/relay/detail.js");
-        var _gateway_js__rspack_import_9 = __webpack_require__("./src/core/gateway.js");
-        function createGateway() {
+        var node_fs__rspack_import_1 = __webpack_require__("node:fs");
+        var node_os__rspack_import_2 = __webpack_require__("node:os");
+        var node_path__rspack_import_3 = __webpack_require__("node:path");
+        var _state_js__rspack_import_4 = __webpack_require__("./src/core/relay/state.js");
+        var _codex_js__rspack_import_5 = __webpack_require__("./src/core/relay/codex.js");
+        var _records_js__rspack_import_6 = __webpack_require__("./src/core/relay/records.js");
+        var _intake_js__rspack_import_7 = __webpack_require__("./src/core/relay/intake.js");
+        var _sender_prefix_js__rspack_import_8 = __webpack_require__("./src/core/sender-prefix.js");
+        var _completion_js__rspack_import_9 = __webpack_require__("./src/core/relay/completion.js");
+        var _detail_js__rspack_import_12 = __webpack_require__("./src/core/relay/detail.js");
+        var _app_session_js__rspack_import_10 = __webpack_require__("./src/core/app-session.js");
+        var _gateway_js__rspack_import_11 = __webpack_require__("./src/core/gateway.js");
+        function readDescriptorMtimeMs() {
+            try {
+                return (0, node_fs__rspack_import_1.statSync)((0, _app_session_js__rspack_import_10.dQ)()).mtimeMs;
+            } catch  {
+                return null;
+            }
+        }
+        function readAuthFingerprint(descriptorMtimeMs, env = process.env) {
+            return JSON.stringify([
+                descriptorMtimeMs(),
+                env.GROK_BOT_GATEWAY_URL ?? "",
+                env.GROK_BOT_GATEWAY_TOKEN ?? "",
+                env.GROK_BOT_GATEWAY_HEADERS ?? "",
+                env.CURSOR_ACCESS_TOKEN ?? "",
+                env.CURSOR_API_BASE_URL ?? ""
+            ]);
+        }
+        function createRelayGateway({ connect: connect1 = _gateway_js__rspack_import_11.Vq, descriptorMtimeMs = readDescriptorMtimeMs, env = process.env, resolve = _gateway_js__rspack_import_11.qE, tail = _gateway_js__rspack_import_11.bA, send = _gateway_js__rspack_import_11.LV } = {}) {
+            const createSlot = ()=>({
+                    session: null,
+                    fingerprint: null,
+                    pending: null,
+                    pendingFingerprint: null
+                });
+            const readSlot = createSlot();
+            const sendSlot = createSlot();
+            const invalidateSlot = (slot, session)=>{
+                if (!session || slot.session === session) {
+                    slot.session = null;
+                    slot.fingerprint = null;
+                }
+            };
+            async function getSession(slot, { signal } = {}) {
+                const fingerprint = readAuthFingerprint(descriptorMtimeMs, env);
+                if (slot.session && fingerprint === slot.fingerprint) {
+                    return slot.session;
+                }
+                if (slot.session && fingerprint !== slot.fingerprint) {
+                    invalidateSlot(slot, slot.session);
+                }
+                if (signal) {
+                    const session = await connect1({
+                        signal
+                    });
+                    if (readAuthFingerprint(descriptorMtimeMs, env) === fingerprint) {
+                        slot.session = session;
+                        slot.fingerprint = fingerprint;
+                    }
+                    return session;
+                }
+                if (!slot.pending || slot.pendingFingerprint !== fingerprint) {
+                    slot.pendingFingerprint = fingerprint;
+                    const promise = Promise.resolve().then(()=>connect1({})).then((session)=>{
+                        if (readAuthFingerprint(descriptorMtimeMs, env) === fingerprint) {
+                            slot.session = session;
+                            slot.fingerprint = fingerprint;
+                        }
+                        return session;
+                    }).finally(()=>{
+                        if (slot.pending === promise) {
+                            slot.pending = null;
+                            slot.pendingFingerprint = null;
+                        }
+                    });
+                    slot.pending = promise;
+                }
+                return slot.pending;
+            }
+            async function runWithSession(slot, fn, { signal } = {}) {
+                const session = await getSession(slot, {
+                    signal
+                });
+                try {
+                    return await fn(session);
+                } catch (error) {
+                    if (error && (error.status === 401 || error.status === 403)) {
+                        invalidateSlot(readSlot, session);
+                        invalidateSlot(sendSlot, session);
+                    }
+                    throw error;
+                }
+            }
             return {
-                resolve: async (ref)=>(0, _gateway_js__rspack_import_9.qE)(await (0, _gateway_js__rspack_import_9.Vq)(), ref),
-                tail: async (id)=>(0, _gateway_js__rspack_import_9.bA)(await (0, _gateway_js__rspack_import_9.Vq)(), id, 200),
-                send: async (id, text, extra)=>(0, _gateway_js__rspack_import_9.LV)(await (0, _gateway_js__rspack_import_9.Vq)({
+                resolve: (ref)=>runWithSession(readSlot, (session)=>resolve(session, ref)),
+                tail: (id)=>runWithSession(readSlot, (session)=>tail(session, id, 200)),
+                send: (id, text, extra = {})=>runWithSession(sendSlot, (session)=>send(session, id, text, extra), {
                         signal: extra.signal
-                    }), id, text, extra)
+                    }),
+                invalidate: ()=>{
+                    invalidateSlot(readSlot, null);
+                    invalidateSlot(sendSlot, null);
+                }
             };
         }
+        function createGateway() {
+            return createRelayGateway();
+        }
         async function openRelayEngine({ stateDir, profile, env = process.env, gateway = createGateway(), clock = Date.now, openSession, openConversation, limits } = {}) {
-            _state_js__rspack_import_3.pT.parse(profile);
-            const state = await (0, _state_js__rspack_import_3.$o)({
-                dir: stateDir ?? env.GROK_BOT_RELAY_DIR ?? (0, node_path__rspack_import_2.join)((0, node_os__rspack_import_1.homedir)(), ".grok-bot-cli", "relay", (0, _records_js__rspack_import_5.tW)(profile).slice(0, 24)),
+            _state_js__rspack_import_4.pT.parse(profile);
+            const state = await (0, _state_js__rspack_import_4.$o)({
+                dir: stateDir ?? env.GROK_BOT_RELAY_DIR ?? (0, node_path__rspack_import_3.join)((0, node_os__rspack_import_2.homedir)(), ".grok-bot-cli", "relay", (0, _records_js__rspack_import_6.tW)(profile).slice(0, 24)),
                 profile,
                 limits
             });
             const controller = new AbortController();
             let closed = false, queue = Promise.resolve(), lastError = null, reconcileOffset = 0;
-            const codex = (0, _codex_js__rspack_import_4.Z)({
+            const codex = (0, _codex_js__rspack_import_5.Z)({
                 env,
                 read: state.read,
                 signal: controller.signal,
@@ -26470,7 +28659,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             const runnable = (r)=>!closed && (!r.bindingId || !stoppedBindings.has(r.bindingId) && state.read().bindings[r.bindingId]?.state === "running");
             const change = async (section, value)=>state.commit([
-                    (0, _records_js__rspack_import_5.op)(section, value)
+                    (0, _records_js__rspack_import_6.op)(section, value)
                 ]);
             const update = async (id, patch)=>{
                 const next = {
@@ -26480,18 +28669,18 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 for (const key of Object.keys(next))if (next[key] === undefined) delete next[key];
                 return change("records", next);
             };
-            const { envelope, newRecord } = (0, _records_js__rspack_import_5.w4)({
+            const { envelope, newRecord } = (0, _records_js__rspack_import_6.w4)({
                 env,
                 clock
             });
-            const { baseline, poll } = (0, _intake_js__rspack_import_6.v)({
+            const { baseline, poll } = (0, _intake_js__rspack_import_7.v)({
                 state,
                 gateway,
                 clock,
                 newRecord,
                 stoppedBindings
             });
-            const completions = (0, _completion_js__rspack_import_8.P)({
+            const completions = (0, _completion_js__rspack_import_9.P)({
                 env,
                 state,
                 codex,
@@ -26517,7 +28706,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     if (!b || b.state !== "running") throw new Error("Unknown or stopped binding");
                     if (input.grokTarget !== undefined) {
                         const target = await gateway.resolve(input.grokTarget);
-                        if (_state_js__rspack_import_3.pT.parse(target.id) !== b.targetId) throw new Error("Explicit Grok target does not match binding");
+                        if (_state_js__rspack_import_4.pT.parse(target.id) !== b.targetId) throw new Error("Explicit Grok target does not match binding");
                     }
                     await codex.verify(b);
                     return {
@@ -26525,7 +28714,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         busyPolicy: input.busyPolicy ?? b.busyPolicy
                     };
                 }
-                const threadId = _state_js__rspack_import_3.pT.parse(input.codexThreadId), target = await gateway.resolve(input.grokTarget), targetId = _state_js__rspack_import_3.pT.parse(target.id);
+                const threadId = _state_js__rspack_import_4.pT.parse(input.codexThreadId), target = await gateway.resolve(input.grokTarget), targetId = _state_js__rspack_import_4.pT.parse(target.id);
                 const verified = await codex.verify({
                     threadId,
                     expectedCwd: input.expectedCwd
@@ -26582,7 +28771,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     }
                 } catch (error) {
                     result = {
-                        detail: (0, _detail_js__rspack_import_10.m)(error),
+                        detail: (0, _detail_js__rspack_import_12.m)(error),
                         delivery: error.delivery === "rejected" ? "rejected" : "unknown",
                         reason: error.delivery === "rejected" ? error.reason === "cancelled" ? "cancelled" : "submission-rejected" : "transport-uncertain"
                     };
@@ -26597,12 +28786,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     messageId: typeof result?.messageId === "string" ? result.messageId : null,
                     turnId: typeof result?.turnId === "string" ? result.turnId : null,
                     reason: delivery === "unknown" ? "delivery-unknown" : delivery === "rejected" ? (result.reason ?? "rejected").slice(0, 1024) : null,
-                    detail: delivery === "accepted" ? undefined : (0, _detail_js__rspack_import_10.m)(result.detail ?? result.error ?? result.message)
+                    detail: delivery === "accepted" ? undefined : (0, _detail_js__rspack_import_12.m)(result.detail ?? result.error ?? result.message)
                 });
                 return state.read().records[id];
             }
             async function startBinding(input) {
-                const id = "binding:" + (0, _records_js__rspack_import_5.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_5.tW)({
+                const id = "binding:" + (0, _records_js__rspack_import_6.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_6.tW)({
                     ...input,
                     requestId: undefined
                 });
@@ -26628,7 +28817,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 return binding;
             }
             async function send(kind, input) {
-                const id = "exchange:" + (0, _records_js__rspack_import_5.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_5.tW)({
+                const id = "exchange:" + (0, _records_js__rspack_import_6.tW)(input.requestId ?? (0, node_crypto__rspack_import_0.randomUUID)()), fingerprint = (0, _records_js__rspack_import_6.tW)({
                     kind,
                     ...input,
                     requestId: undefined
@@ -26636,12 +28825,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 const old = state.read().records[id];
                 if (old) {
                     if (old.fingerprint !== fingerprint) throw new Error("Idempotency conflict");
-                    return (0, _records_js__rspack_import_5.R9)(old);
+                    return (0, _records_js__rspack_import_6.R9)(old);
                 }
-                const raw = (0, _records_js__rspack_import_5.Lo)(input.message);
+                const raw = (0, _records_js__rspack_import_6.Lo)(input.message);
                 envelope(input);
                 const r = await route(input);
-                const text = kind === "grok-request" ? (0, _records_js__rspack_import_5.Lo)((0, _sender_prefix_js__rspack_import_7.Xt)(raw, {
+                const text = kind === "grok-request" ? (0, _records_js__rspack_import_6.Lo)((0, _sender_prefix_js__rspack_import_8.Xt)(raw, {
                     threadId: r.threadId,
                     cwd: r.expectedCwd,
                     env
@@ -26654,10 +28843,10 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     returnToGrok: kind === "codex"
                 });
                 await change("records", record);
-                return (0, _records_js__rspack_import_5.R9)(await submit(id));
+                return (0, _records_js__rspack_import_6.R9)(await submit(id));
             }
             async function reconcile() {
-                const candidates = (0, _records_js__rspack_import_5.V0)(state.read()).filter((r)=>r.kind === "codex" && [
+                const candidates = (0, _records_js__rspack_import_6.V0)(state.read()).filter((r)=>r.kind === "codex" && [
                         "sending",
                         "unknown"
                     ].includes(r.submission) && runnable(r));
@@ -26693,12 +28882,12 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     await reconcile();
                     await completions();
                     for (const target of Object.values(state.read().targets)){
-                        const needed = Object.values(state.read().bindings).some((b)=>b.targetId === target.id && b.state === "running") || (0, _records_js__rspack_import_5.V0)(state.read()).some((r)=>r.targetId === target.id && runnable(r) && r.kind !== "codex");
+                        const needed = Object.values(state.read().bindings).some((b)=>b.targetId === target.id && b.state === "running") || (0, _records_js__rspack_import_6.V0)(state.read()).some((r)=>r.targetId === target.id && runnable(r) && r.kind !== "codex");
                         if (needed) await poll(target.id);
                     }
-                    for (const r of (0, _records_js__rspack_import_5.V0)(state.read()).filter((r)=>r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
+                    for (const r of (0, _records_js__rspack_import_6.V0)(state.read()).filter((r)=>r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
                     await completions();
-                    for (const r of (0, _records_js__rspack_import_5.V0)(state.read()).filter((r)=>r.kind === "grok-return" && r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
+                    for (const r of (0, _records_js__rspack_import_6.V0)(state.read()).filter((r)=>r.kind === "grok-return" && r.submission === "prepared" && runnable(r)).slice(0, 20))await submit(r.id);
                 } catch (error) {
                     lastError = /capacity|budget/i.test(error.message) ? "capacity" : "relay-error";
                     throw error;
@@ -26709,7 +28898,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new Error("Status limit must be 1..100");
                 const s = state.read();
                 if (bindingId && !s.bindings[bindingId]) throw new Error("Unknown binding");
-                const selected = (0, _records_js__rspack_import_5.V0)(s).filter((r)=>!bindingId || r.bindingId === bindingId);
+                const selected = (0, _records_js__rspack_import_6.V0)(s).filter((r)=>!bindingId || r.bindingId === bindingId);
                 return {
                     profile,
                     generation: codex.generation,
@@ -26719,7 +28908,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     bindings: Object.values(s.bindings).filter((b)=>!bindingId || b.id === bindingId),
                     targets: Object.values(s.targets).filter((t)=>!bindingId || s.bindings[bindingId].targetId === t.id),
                     receipts: selected.slice(-limit).map((r)=>({
-                            ...(0, _records_js__rspack_import_5.R9)(r),
+                            ...(0, _records_js__rspack_import_6.R9)(r),
                             returnDelivery: r.returnId ? s.records[r.returnId]?.submission : null
                         })),
                     receiptCount: selected.length,
@@ -26743,7 +28932,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                         ...b,
                         state: "stopped"
                     });
-                    if (!Object.values(state.read().bindings).some((b)=>b.state === "running") && !(0, _records_js__rspack_import_5.V0)(state.read()).some((r)=>!r.bindingId)) await codex.close();
+                    if (!Object.values(state.read().bindings).some((b)=>b.state === "running") && !(0, _records_js__rspack_import_6.V0)(state.read()).some((r)=>!r.bindingId)) await codex.close();
                     return state.read().bindings[bindingId];
                 },
                 respond: (input)=>codex.interactions.respond(input),
@@ -27913,7 +30102,16 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             "arch",
             "cloud",
             "teardrop",
-            "leaf"
+            "leaf",
+            "square",
+            "sparkle",
+            "clover",
+            "flower",
+            "heart",
+            "house",
+            "star",
+            "pumpkin",
+            "turkey"
         ];
         const AVATAR_COLORS1 = null && [
             "black",
@@ -27921,6 +30119,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             "red",
             "orange",
             "yellow",
+            "lemon",
             "green",
             "cyan",
             "blue",
@@ -28243,13 +30442,13 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             if (!payload || typeof payload !== "object") return [];
             return Array.isArray(payload.entries) ? payload.entries : [];
         }
-        function sourceEntryId(entry) {
+        function sourceEntryId1(entry) {
             if (!entry || typeof entry !== "object") return "";
             return typeof entry.id === "string" ? entry.id : "";
         }
         function lastSourceId(entries, fallback = "") {
             for(let index = entries.length - 1; index >= 0; index -= 1){
-                const id = sourceEntryId(entries[index]);
+                const id = sourceEntryId1(entries[index]);
                 if (id) return id;
             }
             return fallback;
@@ -28258,7 +30457,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const bounded = Math.min(Math.max(Math.trunc(limit) || 40, 1), 200);
             const page = transcriptEntries(payload).slice(-bounded);
             if (after === undefined) {
-                const gapReset = page.length > 0 && !sourceEntryId(page[page.length - 1]);
+                const gapReset = page.length > 0 && !sourceEntryId1(page[page.length - 1]);
                 return {
                     cursor: lastSourceId(page),
                     entries: page,
@@ -28266,7 +30465,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                     gapReset
                 };
             }
-            const afterIndex = page.findIndex((entry)=>sourceEntryId(entry) === after);
+            const afterIndex = page.findIndex((entry)=>sourceEntryId1(entry) === after);
             if (afterIndex === -1) {
                 return {
                     cursor: lastSourceId(page),
@@ -28276,7 +30475,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
                 };
             }
             const entries = page.slice(afterIndex + 1);
-            if (entries.length > 0 && !sourceEntryId(entries[entries.length - 1])) {
+            if (entries.length > 0 && !sourceEntryId1(entries[entries.length - 1])) {
                 return {
                     cursor: lastSourceId(page),
                     entries: page,
@@ -28292,7 +30491,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             };
         }
         __webpack_require__.d(__webpack_exports__, {
-            p2: ()=>sourceEntryId,
+            p2: ()=>sourceEntryId1,
             u0: ()=>entryText,
             xw: ()=>transcriptEntries
         });
@@ -28334,7 +30533,7 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             const h = String(hostname || "").toLowerCase();
             return isCursorApiHostname(h) || h.endsWith(".cursorvm.com");
         }
-        function assertAllowedCredentialUrl(rawUrl, opts = {}) {
+        function assertAllowedCredentialUrl1(rawUrl, opts = {}) {
             const kind = opts.kind || "gateway";
             const label = kind === "backend" ? "backend URL" : "gateway URL";
             let parsed;
@@ -28381,18 +30580,18 @@ ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
             }
             return String(rawUrl).replace(/\/$/, "");
         }
-        function redactSecrets(text) {
+        function redactSecrets1(text) {
             let s = String(text);
             s = s.replace(/(^|[\s,{;])((?:set-cookie|cookie)\s*[:=]\s*)([^\n;]+?)(?=\s+(?:set-cookie|cookie|authorization|proxy-authorization)\b|\s*$)/gi, "$1$2<redacted>");
             s = s.replace(/(^|[\s,{;])((?:authorization|proxy-authorization)\s*[:=]\s*)(\S+(?:\s+\S+)?)/gi, "$1$2<redacted>");
             s = s.replace(/Bearer\s+[A-Za-z0-9._+\/=-]+/gi, "Bearer <redacted>");
-            s = s.replace(/(["']?(?:authorization|gatewayToken|gateway_token|access_token|accessToken|refresh_token|refreshToken|token|x-anyrun-network-token|cookie|set-cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, "$1<redacted>");
-            s = s.replace(/(x-anyrun-network-token\s*[=:]\s*)(\S+)/gi, "$1<redacted>");
+            s = s.replace(/(["']?(?:authorization|gatewayToken|gateway_token|gatewayPortToken|gateway_port_token|anyrunPortToken|anyrun_port_token|anyrunNetworkToken|anyrun_network_token|networkToken|access_token|accessToken|refresh_token|refreshToken|token|x-anyrun-network-token|x-anyrun-port-token|cookie|set-cookie)["']?\s*[:=]\s*["']?)([^"',\s}]+)/gi, "$1<redacted>");
+            s = s.replace(/(x-anyrun-(?:network|port)-token\s*[=:]\s*)(\S+)/gi, "$1<redacted>");
             return s;
         }
         __webpack_require__.d(__webpack_exports__, {
-            Re: ()=>assertAllowedCredentialUrl,
-            fp: ()=>redactSecrets
+            Re: ()=>assertAllowedCredentialUrl1,
+            fp: ()=>redactSecrets1
         });
     },
     "./src/core/user-machine-guidance.js" (__unused_rspack___webpack_module__, __webpack_exports__, __webpack_require__) {
